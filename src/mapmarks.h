@@ -131,6 +131,11 @@ struct RoomBox {  // a built room, in subtiles: [x0, x1) x [y0, y1) (its DRLG ro
 constexpr int32_t floor_div(int32_t a, int32_t b) { return a / b - ((a % b != 0) && ((a < 0) != (b < 0)) ? 1 : 0); }
 constexpr int32_t subtile_x(int32_t px, int32_t py) { return floor_div(px + 2 * py, 32); }
 constexpr int32_t subtile_y(int32_t px, int32_t py) { return floor_div(2 * py - px, 32); }
+// Whether a monster's mark goes because the game has its monster no more (mapmarks::check): neither live (a corpse is
+// not) nor kept with a room it let go. Not a mark the automap draws now (in this draw or the one before: the client has
+// the monster), nor a layout's spawn spot (unit 0: no monster yet).
+constexpr bool mark_gone(uint32_t unit, bool drawn_now, bool game_has) { return unit != 0 && !drawn_now && !game_has; }
+
 // Whether a mark at these pixels stands in one of the rooms a read went over.
 inline bool in_rooms(const std::vector<RoomBox>& rooms, int32_t px, int32_t py) {
   const int32_t x = subtile_x(px, py), y = subtile_y(px, py);
@@ -486,6 +491,16 @@ void put_found(uint64_t now_ms);
 // of their level at its next draw (the UI thread).
 int monsters_found(uint8_t bank, int level, Unit* const* monsters, size_t count, const std::vector<RoomBox>& rooms);
 
+// The server thread, once a second (the tick): the marks whose monster the game has no more go, wherever they are - a
+// monster neither among the game's live ones nor among those it keeps of the rooms it has let go (which it makes again,
+// with their ids, as a player comes near). Asked 2026-11-09 ("someone using the Boss Level Reset mod which can reset
+// enemies in town ... enemies are removed from the area but the icons / labels persist. We should have something that
+// checks for removed enemies and removes them if they are gone"): a mark stood wherever its monster was last seen until
+// it was seen dead, or, read from the server, until a read of its room lacked it. Also a monster killed out of the
+// automap's sight. Not a mark the automap draws now (the client has its monster); not a layout's spawn spot (no monster
+// yet). Read only: the game's own lists.
+void check(void* game);
+
 // Game thread (the tick): the Objects, MonStats, SuperUniques and Levels rows the two read, and the names, per table
 // bank. Once a bank is read it is kept.
 void collect();
@@ -521,6 +536,7 @@ struct Stats {
   unsigned ahead = 0;      // named enemies read from the server's side as their areas were entered (each once a game)
   unsigned names_off = 0;  // ... whose name worked out was not the one the client gave them when it drew them
   unsigned plain = 0;      // enemies that are not named on the map now ("All enemies")
+  unsigned gone = 0;       // marks let go because the game has their monster no more (check())
 };
 Stats stats();
 

@@ -282,6 +282,23 @@ enum Id : int {
   // near the player, with the view in rdi and the unit in rbp (callee-saved) all the while. Its one caller.
   kAutomapMarkerDecision,  // (unit, int* marker, int* name kind) -> whether the game draws a marker for the unit, and
                            // which marker and which name (hooked: the unit draw itself is left to other plugins)
+  // Auto potions (server thread, but for the sound). A belt key or a right click on a potion has the client send its
+  // use request; the server's handler of it does every check and all that follows. The belt's slots are asked through
+  // one getter by the client's request builder and by the server's check of the request alike.
+  kUseItemRequest,       // (game, player, request: 36 bytes, u8 a second pass) -> int (4: to be done again later, only
+                         // an identify's): the server's handler of the client's use-item request (called)
+  kBeltItem,             // (inventory, slot 0..15) -> the item in that belt slot, or 0 (called, read only)
+  kPlaySound,            // client, UI thread: (sound, unit or 0, 0, 0, u8 0): a sound played; the client's belt routine
+                         // plays a potion's use sound with it (called)
+  kItemCalc,             // (u8 bank, unit, item, calc) -> int: an Items row's calc worked out from its bank's calc code
+                         // (read only: where a bank's data tables keep that code)
+  // The map's marks checked against what the game has (mapmarks.cpp, maploot.cpp, once a second on the server thread):
+  // read, never called or hooked.
+  kServerUnit,           // (game, type, id) -> the game's unit of that type and id: the game's bucket of that type
+                         // (a getter by type), walked (read only: where a game keeps its monsters and its items)
+  kMonsterSave,          // (game, monster): the record the server keeps of a monster of a room it lets go (its id,
+                         // place, life, kind, mods), put at the head of its room's records in the game's lists by act
+                         // (read only: where those records are)
   kCount
 };
 
@@ -666,11 +683,44 @@ struct NameFacts {
   int list_stride = 0;           // then suffixes and appellations this far apart
 };
 const NameFacts& name_facts();
+// Auto potions, read from the code of the routines above and of the regeneration (not known: nothing is taken for
+// granted). A potion's amounts are calcs in its Items row: offsets into its bank's calc code, which the evaluator reads
+// from the bank's data tables; a running potion's stream ends at a frame of the game's frame counter.
+struct PotionFacts {
+  bool known = false;      // all of the below was found where expected
+  uintptr_t tables = 0;    // the data tables of a bank: a pointer per bank, 16 bytes apart (the evaluator's getter)
+  int calc_code_at = 0;    // a bank's data tables: its calc code {u8* code, u64 size}
+  int frame_at = 0;        // the game record: the frame counter (int32) the regeneration and the potions read
+};
+const PotionFacts& potion_facts();
+// What the map's marks are checked against (not known: nothing is taken for granted), read from the code of the two
+// routines above. A game keeps its units in lists by type, 128 buckets each (by id & 127), a unit's next in its bucket
+// at next_at; and, for each act, the records of the rooms it let go, by their place: each room's monsters (saved with
+// their ids, which the room's fill gives them again as it is built again), its objects and its items.
+struct ServerUnitFacts {
+  bool units = false;          // the lists below were read
+  int monsters_at = 0;         // the game: its monsters' 128 buckets
+  int items_at = 0;            // ... its items'
+  int next_at = 0;             // a unit: the next of its bucket
+  bool saved = false;          // the saved monsters below were read
+  int records_at = 0;          // the game: {a list of rooms per act, u64 how many acts}
+  int records_count_at = 0;    // ... the count, this far from records_at
+  int room_next_at = 0;        // a room's records: the next room's
+  int room_monsters_at = 0;    // ... its monsters' first record
+  int record_id_at = 0;        // a monster's record: the id it had and gets again
+  int record_next_at = 0;      // ... the room's next monster record
+  int record_flags_at = 0;     // ... its flags (u32), of which
+  uint32_t record_dead = 0;    // ... this one says it was saved dead (mode 12 or 0): made again as a corpse
+};
+const ServerUnitFacts& server_unit_facts();
 uintptr_t call_target(Id site);  // where a call-site entry's `call rel32` goes (0 when unknown or not a call)
 uintptr_t exe_base();
 // The live bytes at a routine's entry (the signature's span), for the loader's expected-bytes checks: 0 when they are
 // no longer the signature's (another plugin's hook over the entry), so that no hook goes over another's.
 size_t entry_bytes(Id id, uint8_t* out, size_t capacity);
+// What changed at a routine's entry since the image was read, for the log of a hook refused for it: another plugin's
+// hook put over it since ("a jump to foo.dll+0x1A2B"), else where its bytes first differ from the signature's.
+void describe_entry(Id id, char* out, size_t size);
 
 // True once the image is decrypted: the probe signature (a routine the loader does not patch) matches.
 bool image_ready(uintptr_t exe_base);

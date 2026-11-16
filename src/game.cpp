@@ -118,6 +118,13 @@ static_assert(sizeof(SpriteOptions) == 0xC0 && offsetof(SpriteOptions, opacity) 
 using SpriteDrawFn = void(__fastcall*)(const void* sprite, const int32_t* place, const SpriteOptions* options,
                                        float scale) noexcept;
 using SpriteLoadFn = void(__fastcall*)(void* sprite, const char* name, uint8_t flags) noexcept;
+// Auto potions: the server's handler of the client's use request (game, player, the request, a second pass) -> 4 when
+// it is to be done again later (an identify's), the belt slot getter (inventory, slot) -> the item, whether a used item
+// goes (the answer in al), and the client's sound routine (sound, unit, 0, 0, u8 0).
+using UseRequestFn = int32_t(__fastcall*)(void* game, Unit* player, const uint8_t* request, uint8_t again) noexcept;
+using BeltItemFn = Unit*(__fastcall*)(void* inventory, int32_t slot) noexcept;
+using RemoveOnUseFn = bool(__fastcall*)(Unit* item) noexcept;
+using PlaySoundFn = void(__fastcall*)(int32_t sound, Unit* unit, int32_t a3, int32_t a4, uint8_t a5) noexcept;
 
 GetStatFn g_get = nullptr;
 GetStatFn g_get_base = nullptr;
@@ -192,6 +199,10 @@ MapNameFn g_map_name = nullptr;
 UnitNameFn g_unit_name = nullptr;
 SpriteDrawFn g_sprite_draw = nullptr;
 SpriteLoadFn g_sprite_load = nullptr;
+UseRequestFn g_use_request = nullptr;
+BeltItemFn g_belt_item = nullptr;
+RemoveOnUseFn g_remove_on_use = nullptr;
+PlaySoundFn g_play_sound = nullptr;
 uintptr_t g_key_press[kKeyActionCount] = {};  // the entry's press function as bind checked it (0: unusable)
 bool g_key_wrapped[kKeyActionCount] = {};
 constexpr int kPanels = 32;     // the panel gate's (its walk: `cmp ebx, 20h`)
@@ -452,6 +463,14 @@ bool bind() {
     g_sprite_draw = s.known && m.draw ? reinterpret_cast<SpriteDrawFn>(s.draw) : nullptr;
     g_sprite_load = s.known && m.draw ? reinterpret_cast<SpriteLoadFn>(s.load) : nullptr;
   }
+  {
+    const bool known = sites::potion_facts().known;
+    g_use_request = known ? at<UseRequestFn>(sites::kUseItemRequest) : nullptr;
+    g_belt_item = known ? at<BeltItemFn>(sites::kBeltItem) : nullptr;
+    // Asked through its entry, as the client's request builder and the server's check ask it (infinite potions' hook).
+    g_remove_on_use = at<RemoveOnUseFn>(sites::kShouldRemoveOnUse);
+    g_play_sound = at<PlaySoundFn>(sites::kPlaySound);
+  }
   bind_key_actions();
   bind_automap_closers();
   g_cure_failed = false;
@@ -482,6 +501,9 @@ bool bind() {
   logf("game: on the map: a tile's add %s, a cell's insert %s, the unit draw's transform, marker and name %s",
        has_map_tiles() ? "bound" : "MISSING", has_map_objects() ? "bound" : "MISSING",
        has_map_draw() ? "bound" : "MISSING");
+  logf("game: auto potions: the use request %s (the belt, the inventory, a potion's stream %s), the drink sound %s",
+       has_potion_drinking() ? "bound" : "MISSING", has_potion_drinking() ? "readable" : "-",
+       has_sound() ? "bound" : "MISSING");
   char closers[48] = "no panel";
   if (!sites::derived(sites::dPanelRules)) {
     std::strcpy(closers, "NOT KNOWN");
@@ -648,6 +670,81 @@ size_t client_units(uint32_t type, Unit** out, size_t cap) {
       if (!mem::read_safe(u, &t) || !mem::read_safe(u + 0x08, &id) || t != type || (id & (kBuckets - 1)) != b) break;
       out[n++] = reinterpret_cast<Unit*>(u);
       u = mem::read_ptr(u + static_cast<uintptr_t>(next));
+    }
+  }
+  return n;
+}
+
+// The game's lists of a type: 128 buckets by id & 127, a unit's next in its bucket (the server's lookup's own walk).
+static uintptr_t game_list(void* game, uint32_t type) {
+  const sites::ServerUnitFacts& f = sites::server_unit_facts();
+  if (!game || !f.units) return 0;
+  const int at = type == kMonster ? f.monsters_at : type == kItem ? f.items_at : 0;
+  return at ? reinterpret_cast<uintptr_t>(game) + static_cast<uintptr_t>(at) : 0;
+}
+
+bool has_game_units() { return sites::server_unit_facts().units; }
+
+size_t game_units(void* game, uint32_t type, Unit** out, size_t cap) {
+  const uintptr_t list = game_list(game, type);
+  const int next = sites::server_unit_facts().next_at;
+  if (!list) return 0;
+  size_t n = 0;
+  for (uint32_t b = 0; b < kBuckets && n < cap; ++b) {
+    uintptr_t u = mem::read_ptr(list + b * sizeof(uintptr_t));
+    // A unit belongs to the bucket its id picks; anything else ends the walk.
+    for (int guard = 0; u && guard < 4096 && n < cap; ++guard) {
+      uint32_t t = 0, id = 0;
+      if (!mem::read_safe(u, &t) || !mem::read_safe(u + 0x08, &id) || t != type || (id & (kBuckets - 1)) != b) break;
+      out[n++] = reinterpret_cast<Unit*>(u);
+      u = mem::read_ptr(u + static_cast<uintptr_t>(next));
+    }
+  }
+  return n;
+}
+
+Unit* game_unit(void* game, uint32_t type, uint32_t id) {
+  const uintptr_t list = game_list(game, type);
+  const int next = sites::server_unit_facts().next_at;
+  if (!list || id == 0xFFFFFFFFu) return nullptr;
+  uintptr_t u = mem::read_ptr(list + (id & (kBuckets - 1)) * sizeof(uintptr_t));
+  for (int guard = 0; u && guard < 4096; ++guard) {
+    uint32_t t = 0, uid = 0;
+    if (!mem::read_safe(u, &t) || !mem::read_safe(u + 0x08, &uid) || t != type) return nullptr;
+    if (uid == id) return reinterpret_cast<Unit*>(u);
+    u = mem::read_ptr(u + static_cast<uintptr_t>(next));
+  }
+  return nullptr;
+}
+
+bool has_saved_monsters() { return sites::server_unit_facts().saved; }
+
+size_t saved_monsters(void* game, SavedMonster* out, size_t cap) {
+  constexpr uint64_t kMostActs = 16;
+  constexpr int kMostRooms = 65536, kMostPerRoom = 1024;
+  const sites::ServerUnitFacts& f = sites::server_unit_facts();
+  if (!game || !f.saved) return 0;
+  const uintptr_t records = reinterpret_cast<uintptr_t>(game) + static_cast<uintptr_t>(f.records_at);
+  const uintptr_t acts = mem::read_ptr(records);
+  uint64_t count = 0;
+  if (!acts || !mem::read_safe(records + static_cast<uintptr_t>(f.records_count_at), &count) || count > kMostActs)
+    return 0;
+  size_t n = 0;
+  for (uint64_t a = 0; a < count && n < cap; ++a) {
+    uintptr_t room = mem::read_ptr(acts + a * sizeof(uintptr_t));
+    for (int r = 0; room && r < kMostRooms && n < cap; ++r) {
+      uintptr_t record = mem::read_ptr(room + static_cast<uintptr_t>(f.room_monsters_at));
+      for (int k = 0; record && k < kMostPerRoom && n < cap; ++k) {
+        uint32_t id = 0, flags = 0;
+        if (!mem::read_safe(record + static_cast<uintptr_t>(f.record_id_at), &id) ||
+            !mem::read_safe(record + static_cast<uintptr_t>(f.record_flags_at), &flags))
+          break;
+        out[n].id = id;
+        out[n].dead = (flags & f.record_dead) != 0;
+        ++n;
+        record = mem::read_ptr(record + static_cast<uintptr_t>(f.record_next_at));
+      }
+      room = mem::read_ptr(room + static_cast<uintptr_t>(f.room_next_at));
     }
   }
   return n;
@@ -1170,6 +1267,162 @@ bool carries_key(Unit* player) {
     item = mem::read_ptr(data + kItemDataNext);
   }
   return false;
+}
+
+// Auto potions. An item's place in its page: the static path's x and y (the position getter 0x34A110 reads an object's,
+// an item's and a warp's there; a belt item's x is its slot). A stat list's end and its stats: its end frame a float
+// (+0x24, the getter 0x2F5800), its stats {u32 stat << 16 | layer, int32 value} sorted by the first (+0x30 {entries,
+// u64 count}, searched by 0x2F99D0).
+constexpr uintptr_t kStaticPathX = 0x10;
+constexpr uintptr_t kStaticPathY = 0x14;
+constexpr uintptr_t kListEnd = 0x24;
+constexpr uintptr_t kListStats = 0x30;
+constexpr uint64_t kMaxListStats = 512;
+
+bool has_potion_drinking() {
+  return g_use_request && g_belt_item && g_remove_on_use && g_get_inventory && g_list_by_state &&
+         sites::potion_facts().known;
+}
+
+namespace {
+uintptr_t inventory_of(Unit* player) {
+  if (!g_get_inventory || unit_type(player) != kPlayer) return 0;
+  const uintptr_t inv = reinterpret_cast<uintptr_t>(g_get_inventory(player, __FILE__, __LINE__));
+  uint32_t magic = 0;
+  return inv && mem::read_safe(inv, &magic) && magic == kInventoryMagic ? inv : 0;
+}
+}  // namespace
+
+Unit* belt_item(Unit* player, int slot) {
+  const uintptr_t inv = g_belt_item && slot >= 0 && slot < 16 ? inventory_of(player) : 0;
+  Unit* item = inv ? g_belt_item(reinterpret_cast<void*>(inv), slot) : nullptr;
+  return item && unit_type(item) == kItem ? item : nullptr;
+}
+
+size_t inventory_items(Unit* player, Unit** out, size_t cap) {
+  const uintptr_t inv = inventory_of(player);
+  size_t n = 0;
+  uintptr_t item = inv ? mem::read_ptr(inv + kInventoryFirstItem) : 0;
+  for (int guard = 0; item && guard < kMaxInventoryItems && n < cap; ++guard) {
+    Unit* u = reinterpret_cast<Unit*>(item);
+    const uintptr_t data = mem::read_ptr(item + kUnitData);
+    uint8_t page = 0xFF;
+    if (unit_type(u) != kItem || !data || !mem::read_safe(data + kItemDataPage, &page)) break;
+    if (unit_mode(u) == kItemModeStored && page == 0) out[n++] = u;
+    item = mem::read_ptr(data + kItemDataNext);
+  }
+  return n;
+}
+
+bool item_place(Unit* item, int* x, int* y) {
+  const uintptr_t path = unit_type(item) == kItem ? mem::read_ptr(reinterpret_cast<uintptr_t>(item) + kUnitPath) : 0;
+  int32_t px = 0, py = 0;
+  if (!path || !mem::read_safe(path + kStaticPathX, &px) || !mem::read_safe(path + kStaticPathY, &py)) return false;
+  *x = px;
+  *y = py;
+  return true;
+}
+
+bool holds_cursor_item(Unit* player) {
+  const uintptr_t inv = inventory_of(player);
+  return inv && mem::read_ptr(inv + kInventoryCursorItem) != 0;
+}
+
+bool should_remove_on_use(Unit* item) { return g_remove_on_use && unit_type(item) == kItem && g_remove_on_use(item); }
+
+int use_item_request(void* game, Unit* player, const uint8_t* request) {
+  if (!g_use_request || !game || !request || unit_type(player) != kPlayer) return -1;
+  return g_use_request(game, player, request, 0);
+}
+
+int game_frame(void* game) {
+  const int at = sites::potion_facts().frame_at;
+  int32_t frame = 0;
+  return game && at > 0 && mem::read_safe(reinterpret_cast<uintptr_t>(game) + static_cast<uintptr_t>(at), &frame)
+             ? frame
+             : -1;
+}
+
+int64_t stream_left(void* game, Unit* u, int state, int stat) {
+  if (!g_list_by_state || !u || state < 0 || stat < 0) return 0;
+  const uintptr_t list = reinterpret_cast<uintptr_t>(g_list_by_state(u, state));
+  const int now = game_frame(game);
+  float end = 0.0f;
+  uintptr_t entries = 0;
+  uint64_t count = 0;
+  if (!list || now < 0 || !mem::read_safe(list + kListEnd, &end) || !mem::read_safe(list + kListStats, &entries) ||
+      !mem::read_safe(list + kListStats + 8, &count) || !entries || count > kMaxListStats)
+    return 0;
+  const int64_t left = static_cast<int64_t>(end) - now;
+  if (left <= 0) return 0;
+  const uint32_t id = static_cast<uint32_t>(stat) << 16;
+  for (uint64_t i = 0; i < count; ++i) {
+    uint32_t key = 0;
+    int32_t value = 0;
+    if (!mem::read_safe(entries + i * 8, &key) || !mem::read_safe(entries + i * 8 + 4, &value)) return 0;
+    if (key == id) return value > 0 ? static_cast<int64_t>(value) * left : 0;
+    if (key > id) break;
+  }
+  return 0;
+}
+
+void describe_stream(void* game, Unit* u, int state, int stat, char* out, size_t size) {
+  if (!out || !size) return;
+  const int now = game_frame(game);
+  if (!g_list_by_state || !u || state < 0 || stat < 0) {
+    std::snprintf(out, size, "nothing read (state %d, stat %d%s), the game's frame %d", state, stat,
+                  g_list_by_state ? "" : ", no list lookup", now);
+    return;
+  }
+  const uintptr_t list = reinterpret_cast<uintptr_t>(g_list_by_state(u, state));
+  if (!list) {
+    std::snprintf(out, size, "no stat list of state %d on the unit, the game's frame %d (+0x%X)", state, now,
+                  sites::potion_facts().frame_at);
+    return;
+  }
+  float end = 0.0f;
+  uintptr_t entries = 0;
+  uint64_t count = 0;
+  const bool read = mem::read_safe(list + kListEnd, &end) && mem::read_safe(list + kListStats, &entries) &&
+                    mem::read_safe(list + kListStats + 8, &count);
+  // The first few stats as {stat << 16 | layer = value}, and whether the stream's is among them.
+  char keys[96] = "";
+  size_t at = 0;
+  bool found = false;
+  int32_t value = 0;
+  for (uint64_t i = 0; read && entries && count <= kMaxListStats && i < count; ++i) {
+    uint32_t key = 0;
+    int32_t v = 0;
+    if (!mem::read_safe(entries + i * 8, &key) || !mem::read_safe(entries + i * 8 + 4, &v)) break;
+    if (key == static_cast<uint32_t>(stat) << 16) found = true, value = v;
+    if (i < 4 && at < sizeof(keys)) {
+      const int w = std::snprintf(keys + at, sizeof(keys) - at, "%s0x%X=%d", i ? " " : "", key, v);
+      at += w > 0 ? static_cast<size_t>(w) : 0;
+    }
+  }
+  std::snprintf(out, size,
+                "state %d's list 0x%llX%s: end frame %.0f, the game's frame %d (+0x%X), %llu stats {%s}, stat %d %s%d",
+                state, static_cast<unsigned long long>(list), read ? "" : " (not readable)", static_cast<double>(end), now,
+                sites::potion_facts().frame_at, static_cast<unsigned long long>(count), keys, stat,
+                found ? "a frame " : "not among them ", found ? value : 0);
+}
+
+const uint8_t* calc_code(uint8_t bank, size_t* size) {
+  const sites::PotionFacts& f = sites::potion_facts();
+  *size = 0;
+  if (!f.known || bank > 3) return nullptr;
+  const uintptr_t tables = mem::read_ptr(f.tables + static_cast<uintptr_t>(bank) * 16);
+  const uintptr_t code = tables ? mem::read_ptr(tables + static_cast<uintptr_t>(f.calc_code_at)) : 0;
+  uint64_t n = 0;
+  if (!code || !mem::read_safe(tables + static_cast<uintptr_t>(f.calc_code_at) + 8, &n) || !n || n > (1u << 24))
+    return nullptr;
+  *size = static_cast<size_t>(n);
+  return reinterpret_cast<const uint8_t*>(code);
+}
+
+bool has_sound() { return g_play_sound != nullptr; }
+void play_sound(int sound) {
+  if (g_play_sound && sound > 0) g_play_sound(sound, nullptr, 0, 0, 0);
 }
 
 bool has_room_build() { return g_create_room != nullptr; }

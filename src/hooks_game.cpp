@@ -35,6 +35,7 @@
 #include "npcservice.h"
 #include "overlay.h"
 #include "passive.h"
+#include "potions.h"
 #include "requirements.h"
 #include "revive.h"
 #include "watchdog.h"
@@ -437,6 +438,12 @@ void tick(void* game, Unit* player) {
     maploot::collect();  // which objects open for loot and which items are runes (the map's chests and items); which
                          // levels keep their units as their rooms are let go (the room fill reads ahead no other)
   roomfill::on_tick(game, player, st.ticks);  // an area entered: its rooms built ahead for the game to fill
+  // Once a second, the map's marks whose monster or item the game has no more there go (nothing announces it: a mod
+  // that takes monsters away, a monster killed out of sight, an item taken without the pick-up's notice).
+  if ((st.ticks % 25) == 13) {
+    mapmarks::check(game);
+    maploot::check(game);
+  }
   hometown::on_tick(game, player, st.ticks);  // the acts' towns, and the ones the character can reach
   npcservice::on_tick();  // an NPC's service switched on: no quest asks for it in the game's NPC table
   requirements::on_tick(game, player);  // a switch changed: what you (or your mercenary) wear worked out again
@@ -507,6 +514,10 @@ void tick(void* game, Unit* player) {
     if (Unit* client = game::local_client_player(); client && game::get_base_stat(client, game::kVelocityPercent) != base)
       game::set_stat(client, game::kVelocityPercent, base);
   }
+  // Auto potions: a rejuvenation below its line, a healing and a mana potion as their triggers ask, the mercenary's
+  // healing; the game's own use request does the drinking (potions.cpp). Before exit before death's look, so a potion
+  // drunk now counts there.
+  potions::on_tick(game, player, st.ticks);
   // Exit before death watches for a fall to the trigger (1 life, or the
   // threshold). A life that is already there when the switch goes on - a
   // character loaded at 1 life, say - does not count until it has been above
@@ -548,8 +559,31 @@ void __fastcall hk_regen(void* game, Unit* unit, int32_t a3, int32_t a4) noexcep
   if (g_orig_regen) g_orig_regen(game, unit, a3, a4);
 }
 
+// A hit on the local player, at its end: the game's ExecuteEvents has applied it and set the killed flag (life below 1,
+// or a hit that always kills), which FinalizeDamage, run by the caller next, acts on (the record: four callers set it in
+// between from a life of 0, and ExecuteEvents has fired the hit's kill events already, as before any kill decision).
+// A kill is settled here, before any of that reads it: a rejuvenation as if drunk just before the hit (potions.cpp),
+// else exit before death's 1 life. life_before is the life the hit landed on.
+void hit_end(void* game, Unit* player, uint8_t* dmg, int32_t life_before) {
+  const uint16_t flags = dmg_read<uint16_t>(dmg, kDmgFlags);
+  if (!(flags & kKilled)) return;
+  if (!(flags & kAlwaysKills) && potions::lethal_on() &&
+      potions::at_lethal_kill(game, player, life_before, dmg_read<int32_t>(dmg, kDmgLife))) {
+    dmg_write<uint16_t>(dmg, kDmgFlags, flags & static_cast<uint16_t>(~kKilled));
+    return;
+  }
+  if (cheats::enabled(cheats::kExitBeforeDeath)) {
+    dmg_write<uint16_t>(dmg, kDmgFlags, flags & static_cast<uint16_t>(~kKilled));
+    if (game::get_stat(player, game::kHitpoints) < kOneLife) game::set_stat(player, game::kHitpoints, kOneLife);
+    ++g_status.lethal_hits;
+    request_exit("a lethal hit was stopped at 1 life at its end");
+  }
+}
+
 void __fastcall hk_execute_events(void* game, Unit* attacker, Unit* defender, int32_t compute_totals,
                                   uint8_t* dmg) noexcept {
+  bool settle = false;     // a kill of the local player is settled at the hit's end (hit_end) ...
+  int32_t life_before = 0;  // ... from the life the hit lands on
   if (dmg && defender && game::is_local_player(defender)) {
     const bool god = cheats::enabled(cheats::kGodMode);
     const bool exit_on = cheats::enabled(cheats::kExitBeforeDeath);
@@ -562,9 +596,23 @@ void __fastcall hk_execute_events(void* game, Unit* attacker, Unit* defender, in
       if (g_life_guarded) strip_hit(dmg);
       else zero_hit(dmg);
       ++g_status.hits_absorbed;
-    } else if (exit_on) {
+    } else {
+      // Auto potions: a hit that would kill you gets a rejuvenation first when one leaves a point of life, as if drunk
+      // just before it; the hit then lands on the life it brought. The life total is in the record only when the
+      // caller added it up (a melee swing): the rest are settled at the hit's end.
+      if (potions::lethal_on()) {
+        const int32_t hp = game::get_stat(defender, game::kHitpoints);
+        const int32_t life_dmg = dmg_read<int32_t>(dmg, kDmgLife);
+        const uint16_t flags = dmg_read<uint16_t>(dmg, kDmgFlags);
+        if (!compute_totals && life_dmg > 0 && hp - life_dmg < kOneLife && !(flags & kAlwaysKills))
+          potions::before_lethal_hit(game, defender, hp, life_dmg);
+      }
+      settle = potions::lethal_on() || exit_on;
+      if (settle) life_before = game::get_stat(defender, game::kHitpoints);  // a rejuvenation just drunk included
+    }
+    if (!god && exit_on) {
       // The life total is only in the record when the caller added it up (a melee swing); a hit
-      // whose totals come later that turns out lethal is undone by FinalizeDamage instead.
+      // whose totals come later that turns out lethal is stopped at its end instead (hit_end).
       const int32_t hp = game::get_stat(defender, game::kHitpoints);
       const int32_t life_dmg = dmg_read<int32_t>(dmg, kDmgLife);
       const uint16_t flags = dmg_read<uint16_t>(dmg, kDmgFlags);
@@ -582,6 +630,10 @@ void __fastcall hk_execute_events(void* game, Unit* attacker, Unit* defender, in
       }
     }
   } else if (dmg && defender && game::unit_type(defender) == game::kMonster) {
+    // Auto potions: a hit on your mercenary has the tick look at its life next.
+    if (cheats::enabled(cheats::kAutoMercPotions) && game::is_mercenary(defender) &&
+        game::owned_by_local_player(defender))
+      potions::mercenary_hit();
     if (protected_pet(defender)) {
       zero_hit(dmg);
       ++g_status.pet_hits;
@@ -592,8 +644,12 @@ void __fastcall hk_execute_events(void* game, Unit* attacker, Unit* defender, in
     }
   }
   if (g_orig_execute) g_orig_execute(game, attacker, defender, compute_totals, dmg);
+  if (settle) hit_end(game, defender, dmg, life_before);
 }
 
+// The last guard. A kill of yours is settled at the hit's end (hit_end); one that still arrives here - a death the game
+// delayed while you could not be interrupted (0x48E820 hands this a killed record of its own) - is undone under exit
+// before death and god mode, and so is a protected pet's.
 void __fastcall hk_finalize_damage(void* game, Unit* attacker, Unit* defender, uint8_t* dmg) noexcept {
   if (dmg && defender && game::is_local_player(defender) &&
       (cheats::enabled(cheats::kExitBeforeDeath) || cheats::enabled(cheats::kGodMode))) {
@@ -1169,10 +1225,15 @@ bool install_one(sites::Id id, Fn detour, Fn* original, const char* what) {
       log_error("hooks: %s not hooked - another plugin's hook has its entry (a jump to %s), and the loader takes one "
                 "hook a routine",
                 what, other);
-    else if (sites::found(id))
-      log_error("hooks: %s not hooked - its entry is no longer the game's code (another plugin's hook since the image "
-                "was read?)",
-                what);
+    else if (sites::found(id)) {
+      // Another plugin hooked (or patched) it while this one was still reading the image: plugins load one after
+      // another while the worker reads, so which of two hooks a routine gets can change from one start to the next.
+      char now[160];
+      sites::describe_entry(id, now, sizeof(now));
+      log_error("hooks: %s not hooked - its entry changed after the image was read (now %s): another plugin's hook "
+                "or patch, and the loader takes one hook a routine",
+                what, now);
+    }
     else
       log_warn("hooks: %s not resolved - not hooked", what);
     return false;
@@ -1370,6 +1431,10 @@ bool install() {
   const bool regen = install_one(sites::kPlayerStatRegen, &hk_regen, &g_orig_regen, "D2GAME_PLAYER_ApplyStatRegen");
   const bool execute = install_one(sites::kExecuteEvents, &hk_execute_events, &g_orig_execute, "SUNITDMG_ExecuteEvents");
   const bool finalize = install_one(sites::kFinalizeDamage, &hk_finalize_damage, &g_orig_finalize, "SUNITDMG_FinalizeDamage");
+  // A lethal hit is settled at ExecuteEvents' end (hit_end); FinalizeDamage, the kill decision, is the last guard.
+  if (execute && !finalize)
+    logf("hooks: without FinalizeDamage a lethal hit is still settled at the end of ExecuteEvents (a rejuvenation, exit "
+         "before death); god mode and protected pets go without their last guard");
   install_one(sites::kDeathHandler, &hk_death, &g_orig_death, "death penalties");
   // God mode: the test D2RCore's stat writers ask before they lower a value (checked to read the no-damage switches).
   g_life_guarded = sites::protected_stat_checked() &&
@@ -1492,12 +1557,13 @@ bool install() {
       install_one(sites::kItemNameBuild, &hk_item_name, &g_orig_item_name, "inventory item name");
   const bool levels_sent = item_names && send_real_item_levels();
   // Cannot be cursed: the two steps that put a monster's curse on a unit. What they hand the routine that puts it
-  // on was checked by sites.cpp.
+  // on was checked by sites.cpp. A curse neither keeps off is ended by the tick, at the next server frame.
   const bool curse_step = sites::curse_facts().state_offset &&
                           install_one(sites::kCurseSkillStep, &hk_curse_step, &g_orig_curse_step, "curse skill step");
-  if (curse_step && (!sites::curse_facts().amplify_skill ||
-                     !install_one(sites::kCursedModStep, &hk_cursed_mod, &g_orig_cursed_mod,
-                                  "Cursed monster modifier step")))
+  const bool cursed_mod = sites::curse_facts().amplify_skill &&
+                          install_one(sites::kCursedModStep, &hk_cursed_mod, &g_orig_cursed_mod,
+                                      "Cursed monster modifier step");
+  if (curse_step && !cursed_mod)
     logf("hooks: cannot be cursed leaves the Cursed monster modifier's curse to the tick, which ends it (its step "
          "is not hooked)");
   // Infinite gold: what every vendor takes its price with.
@@ -1592,7 +1658,28 @@ bool install() {
   cheats::set_why_not(cheats::kInfiniteStamina, regen ? nullptr : "stat regeneration not hooked");
   if (regen && !mana_cost) logf("hooks: infinite mana refills on the tick only (mana-cost routine not hooked)");
   cheats::set_why_not(cheats::kMoveSpeed, regen && game::has_base_stat() ? nullptr : "stat regeneration not hooked");
-  cheats::set_why_not(cheats::kExitBeforeDeath, execute && finalize && regen ? nullptr : "damage routines not hooked");
+  // Exit before death: the tick watches life for its trigger; the damage hook stops a lethal hit, a melee one before it
+  // lands and any other at its end (FinalizeDamage, where it is ours, is only the last guard).
+  cheats::set_why_not(cheats::kExitBeforeDeath, !regen     ? "stat regeneration not hooked"
+                                                : !execute ? "damage routine not hooked"
+                                                           : nullptr);
+  // Auto potions drink in the tick (and a rejuvenation against a lethal hit in the damage hook, before a melee hit lands
+  // or at any other's end), through the game's own use request: nothing of their own is hooked. A rejuvenation's line
+  // is the tick's: without the damage hook the switch drinks below its line only.
+  {
+    const char* drink_why = !regen ? "stat regeneration not hooked" : potions::why_not();
+    cheats::set_why_not(cheats::kAutoHealing, drink_why);
+    cheats::set_why_not(cheats::kAutoMana, drink_why);
+    cheats::set_why_not(cheats::kAutoRejuv, drink_why);
+    potions::set_lethal_hooked(execute);
+    cheats::set_limit(cheats::kAutoRejuv,
+                      execute ? nullptr : "only below its line: a lethal hit is not met (the damage routine is not hooked)");
+    cheats::set_why_not(cheats::kAutoMercPotions, !regen ? "stat regeneration not hooked" : potions::why_not_mercenary());
+    if (!drink_why)
+      logf("hooks: auto potions drink through the game's use request (the tick%s)",
+           execute ? ", and against a lethal hit the damage hook: before a melee hit lands, at any other's end"
+                   : "; a rejuvenation only below its line, a lethal hit is not met: the damage routine is not hooked");
+  }
   cheats::set_why_not(cheats::kExpMultiplier, exp ? nullptr : "experience routine not hooked");
   // All areas terrorized hooks nothing of its own: the tick applies the zones (terror.cpp).
   const char* terror_why = terror::bind();
@@ -1665,12 +1752,19 @@ bool install() {
                                              : !keys                  ? "key use not hooked"
                                                                       : nullptr);
   cheats::set_why_not(cheats::kNoDurabilityLoss, wear ? nullptr : "durability routine not hooked");
-  cheats::set_why_not(cheats::kCannotBeCursed, !regen                  ? "stat regeneration not hooked"
-                                               : !curse_step           ? "curse routine not hooked"
-                                               : !curses::has_tables() ? "the game's state table is unavailable"
-                                                                       : nullptr);
+  // Without the curse skill's step the tick ends a monster's curse at the next server frame (with the antidote's cure).
+  cheats::set_why_not(cheats::kCannotBeCursed, !regen                             ? "stat regeneration not hooked"
+                                               : !curse_step && !game::has_cure() ? "curse routine not hooked"
+                                               : !curses::has_tables()            ? "the game's state table is unavailable"
+                                                                                  : nullptr);
+  cheats::set_limit(cheats::kCannotBeCursed,
+                    curse_step ? nullptr : "a curse lands for a server frame, then ends (the curse routine is not hooked)");
   if (curse_step && regen && !game::has_cure())
     logf("hooks: cannot be cursed leaves a curse already on you to run its course (the antidote's cure not found)");
+  else if (!curse_step && regen && game::has_cure())
+    logf("hooks: cannot be cursed ends a monster's curse at the next server frame, from the tick (the curse skill's "
+         "step is not hooked)%s",
+         cursed_mod ? "; the Cursed monster modifier's is still kept off" : "");
   cheats::set_why_not(cheats::kInfiniteGold, pay ? nullptr : "payment routine not hooked");
   {
     const cheats::Kind kinds[npcservice::kServices] = {cheats::kInfiniteImbue, cheats::kInfiniteSockets,
@@ -1720,6 +1814,7 @@ void uninstall() {
   g_orig_regen = nullptr;
   g_orig_execute = nullptr;
   g_orig_finalize = nullptr;
+  potions::set_lethal_hooked(false);
   g_orig_death = nullptr;
   g_orig_mana_cost = nullptr;
   g_orig_add_exp = nullptr;

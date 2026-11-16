@@ -21,14 +21,21 @@ volatile LONG g_damage_x100 = 100;
 volatile LONG g_home_town = 0;
 volatile LONG g_chest_tier = 1;
 volatile LONG g_enemy_tier = 0, g_enemy_names = 1;
+volatile LONG g_icon_size[static_cast<int>(MapIcon::kCount)] = {100, 100, 100};
+volatile LONG g_healing_when = 0, g_healing_pct = 50, g_healing_points = 200;
+volatile LONG g_mana_when = 0, g_mana_pct = 30, g_mana_points = 50;
+volatile LONG g_rejuv_pct = 0, g_merc_pct = 50, g_potions_inventory = 1;
 const char* volatile g_why[kCount] = {};
+const char* volatile g_limit[kCount] = {};
+
+LONG clamped(int v, int lo, int hi) { return static_cast<LONG>(v < lo ? lo : v > hi ? hi : v); }
 
 CRITICAL_SECTION g_status_cs;
 bool g_cs_ready = false;
 Status g_status;
 char g_last_action[160] = {};
 
-const char* const kNames[kCount] = {"God mode",        "Infinite mana",   "Infinite stamina",     "Exit before death",
+const char* const kNames[] = {"God mode",        "Infinite mana",   "Infinite stamina",     "Exit before death",
                                     "Experience multiplier", "Movement speed", "All areas terrorized", "Area level (automap)",
                                     "Area level (waypoints)", "Monster health bars", "Boss health bar",
                                     "Loot filter drops only", "Chronicle drops only", "Extra drops",
@@ -50,8 +57,11 @@ const char* const kNames[kCount] = {"God mode",        "Infinite mana",   "Infin
                                     "Area names at exits",  "Chests on the map", "Unique items on the map",
                                     "Set items on the map", "Runes on the map",
                                     "Item level",      "Keep the automap", "Keep Show Items",
-                                    "Keep Show Items (Unfiltered)", "Home town", "The log", "Respec",
+                                    "Keep Show Items (Unfiltered)", "Home town",
+                                    "Healing potions", "Mana potions", "Rejuvenation potions",
+                                    "Potions for the mercenary", "The log", "Respec",
                                     "Skill and attribute presets"};
+static_assert(sizeof(kNames) / sizeof(kNames[0]) == kCount, "a name per cheat");
 }  // namespace
 
 void init(const config::Settings& s) {
@@ -112,6 +122,9 @@ void init(const config::Settings& s) {
   InterlockedExchange(&g_on[kMapEnemies], s.map_named_enemies ? 1 : 0);
   set_enemy_tier(s.map_enemy_tier);
   set_enemy_names(s.map_enemy_names);
+  set_map_icon_size(MapIcon::kNamed, s.map_named_icon_size);
+  set_map_icon_size(MapIcon::kEnemy, s.map_enemy_icon_size);
+  set_map_icon_size(MapIcon::kItem, s.map_item_icon_size);
   InterlockedExchange(&g_on[kMapLandmarks], s.map_landmarks ? 1 : 0);
   InterlockedExchange(&g_on[kMapExits], s.map_exit_names ? 1 : 0);
   InterlockedExchange(&g_on[kMapChests], s.map_chests ? 1 : 0);
@@ -123,6 +136,19 @@ void init(const config::Settings& s) {
   InterlockedExchange(&g_on[kRememberAutomap], s.remember_automap ? 1 : 0);
   InterlockedExchange(&g_on[kRememberShowItems], s.remember_show_items ? 1 : 0);
   InterlockedExchange(&g_on[kRememberShowItemsUnfiltered], s.remember_show_items_unfiltered ? 1 : 0);
+  InterlockedExchange(&g_on[kAutoHealing], s.auto_healing_potions ? 1 : 0);
+  set_healing_when(s.auto_healing_when);
+  set_healing_percent(s.auto_healing_below_percent);
+  set_healing_points(s.auto_healing_below_life);
+  InterlockedExchange(&g_on[kAutoMana], s.auto_mana_potions ? 1 : 0);
+  set_mana_when(s.auto_mana_when);
+  set_mana_percent(s.auto_mana_below_percent);
+  set_mana_points(s.auto_mana_below_points);
+  InterlockedExchange(&g_on[kAutoRejuv], s.auto_rejuvenation ? 1 : 0);
+  set_rejuv_below_percent(s.auto_rejuvenation_below_percent);
+  InterlockedExchange(&g_on[kAutoMercPotions], s.auto_potions_mercenary ? 1 : 0);
+  set_merc_potion_percent(s.auto_potions_mercenary_below_percent);
+  set_potions_from_inventory(s.auto_potions_from_inventory);
   InterlockedExchange(&g_on[kLogging], s.logging ? 1 : 0);
   set_log_level(s.log_level);
 }
@@ -209,10 +235,44 @@ void set_enemy_tier(int tier) { InterlockedExchange(&g_enemy_tier, tier == 1 ? 1
 bool enemy_names() { return g_enemy_names != 0; }
 void set_enemy_names(bool on) { InterlockedExchange(&g_enemy_names, on ? 1 : 0); }
 
+int map_icon_size(MapIcon icon) {
+  const int i = static_cast<int>(icon);
+  return i >= 0 && i < static_cast<int>(MapIcon::kCount) ? static_cast<int>(g_icon_size[i]) : 100;
+}
+void set_map_icon_size(MapIcon icon, int pct) {
+  const int i = static_cast<int>(icon);
+  if (i >= 0 && i < static_cast<int>(MapIcon::kCount))
+    InterlockedExchange(&g_icon_size[i], clamped(pct, config::kMapIconMin, config::kMapIconMax));
+}
+float map_icon_scale(MapIcon icon) { return static_cast<float>(map_icon_size(icon)) / 100.0f; }
+
+int healing_when() { return g_healing_when; }
+void set_healing_when(int when) { InterlockedExchange(&g_healing_when, clamped(when, 0, 2)); }
+int healing_percent() { return g_healing_pct; }
+void set_healing_percent(int pct) { InterlockedExchange(&g_healing_pct, clamped(pct, 1, 99)); }
+int healing_points() { return g_healing_points; }
+void set_healing_points(int points) { InterlockedExchange(&g_healing_points, clamped(points, 1, 99999)); }
+int mana_when() { return g_mana_when; }
+void set_mana_when(int when) { InterlockedExchange(&g_mana_when, clamped(when, 0, 2)); }
+int mana_percent() { return g_mana_pct; }
+void set_mana_percent(int pct) { InterlockedExchange(&g_mana_pct, clamped(pct, 1, 99)); }
+int mana_points() { return g_mana_points; }
+void set_mana_points(int points) { InterlockedExchange(&g_mana_points, clamped(points, 1, 99999)); }
+int rejuv_below_percent() { return g_rejuv_pct; }
+void set_rejuv_below_percent(int pct) { InterlockedExchange(&g_rejuv_pct, clamped(pct, 0, 99)); }
+int merc_potion_percent() { return g_merc_pct; }
+void set_merc_potion_percent(int pct) { InterlockedExchange(&g_merc_pct, clamped(pct, 1, 99)); }
+bool potions_from_inventory() { return g_potions_inventory != 0; }
+void set_potions_from_inventory(bool on) { InterlockedExchange(&g_potions_inventory, on ? 1 : 0); }
+
 const char* why_not(Kind k) { return k >= 0 && k < kCount ? g_why[k] : "?"; }
 void set_why_not(Kind k, const char* reason) {
   // The log is the plugin's own: nothing the game lacks makes its switch unavailable.
   if (k >= 0 && k < kCount && k != kLogging) g_why[k] = reason;
+}
+const char* limit(Kind k) { return k >= 0 && k < kCount ? g_limit[k] : nullptr; }
+void set_limit(Kind k, const char* what) {
+  if (k >= 0 && k < kCount) g_limit[k] = what;
 }
 
 Status status() {
@@ -304,10 +364,26 @@ void to_settings(config::Settings* s) {
   s->map_unique_items = g_on[kMapUniques] != 0;
   s->map_set_items = g_on[kMapSets] != 0;
   s->map_runes = g_on[kMapRunes] != 0;
+  s->map_named_icon_size = map_icon_size(MapIcon::kNamed);
+  s->map_enemy_icon_size = map_icon_size(MapIcon::kEnemy);
+  s->map_item_icon_size = map_icon_size(MapIcon::kItem);
   s->item_level = g_on[kItemLevel] != 0;
   s->remember_automap = g_on[kRememberAutomap] != 0;
   s->remember_show_items = g_on[kRememberShowItems] != 0;
   s->remember_show_items_unfiltered = g_on[kRememberShowItemsUnfiltered] != 0;
+  s->auto_healing_potions = g_on[kAutoHealing] != 0;
+  s->auto_healing_when = healing_when();
+  s->auto_healing_below_percent = healing_percent();
+  s->auto_healing_below_life = healing_points();
+  s->auto_mana_potions = g_on[kAutoMana] != 0;
+  s->auto_mana_when = mana_when();
+  s->auto_mana_below_percent = mana_percent();
+  s->auto_mana_below_points = mana_points();
+  s->auto_rejuvenation = g_on[kAutoRejuv] != 0;
+  s->auto_rejuvenation_below_percent = rejuv_below_percent();
+  s->auto_potions_mercenary = g_on[kAutoMercPotions] != 0;
+  s->auto_potions_mercenary_below_percent = merc_potion_percent();
+  s->auto_potions_from_inventory = potions_from_inventory();
   s->logging = g_on[kLogging] != 0;
   s->log_level = log_level();
 }

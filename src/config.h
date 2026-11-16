@@ -14,6 +14,9 @@ namespace d2rcc::config {
 
 enum class ExitMethod : int { kSaveAndExit = 0, kForceClose = 1 };
 
+// The map icons' sizes, in percent of the icon's own size.
+constexpr int kMapIconMin = 25, kMapIconMax = 300;
+
 struct Settings {
   bool enabled = true;
   bool god_mode = false;
@@ -38,7 +41,12 @@ struct Settings {
   bool map_unique_items = false;     // unique items on the ground, on the automap (a gold star)
   bool map_set_items = false;        // ... set items (a green gem)
   bool map_runes = false;            // ... runes (an orange rune stone)
-  bool item_level = false;           // an item's level after its name (weapons, armor, jewelry, charms, jewels)
+  // The sizes of the plugin's icons on the automap, in percent of their own (kMapIconMin .. kMapIconMax): the named
+  // enemies' ringed dot, the other enemies' dot, and the unique, set and rune items' icons.
+  int map_named_icon_size = 100;
+  int map_enemy_icon_size = 100;
+  int map_item_icon_size = 100;
+  bool item_level = false;          // an item's level after its name (weapons, armor, jewelry, charms, jewels)
   bool monster_health_bars = false;  // a short life bar above every enemy on screen
   bool boss_health_bar = false;      // an act boss's life at the top centre while it is near
   int boss_bar_position = 0;         // the boss bar's top, percent of the screen height (0 .. 50)
@@ -80,6 +88,23 @@ struct Settings {
   bool ignore_requirements_mercenary = false;  // ... your mercenary any item it can
   int home_town = 0;                 // the town your town portals lead to and you wake in after a death: 0 the
                                      // game's own (the town of the act you are in), 1 .. 5 that act's
+  // Auto potions: a healing (mana) potion from the belt drunk when it fits the life (mana) missing, counting what a
+  // running potion still has to give, or below a percent or a number of points; a rejuvenation against a hit that would
+  // kill you (as if drunk just before it) and below a percent of life (0: lethal hits only); your mercenary's healing
+  // below a percent of its life; the inventory grid's potions when the belt has none.
+  bool auto_healing_potions = false;
+  int auto_healing_when = 0;           // 0 "fits", 1 "percent", 2 "points"
+  int auto_healing_below_percent = 50; // 1 .. 99
+  int auto_healing_below_life = 200;   // 1 .. 99999
+  bool auto_mana_potions = false;
+  int auto_mana_when = 0;
+  int auto_mana_below_percent = 30;
+  int auto_mana_below_points = 50;
+  bool auto_rejuvenation = false;
+  int auto_rejuvenation_below_percent = 0;  // 0 .. 99
+  bool auto_potions_mercenary = false;
+  int auto_potions_mercenary_below_percent = 50;  // 1 .. 99
+  bool auto_potions_from_inventory = true;
   // Kept between games: when a character is loaded, the automap and the two Show Items keys are the way they
   // were when a game was last left (the Show Items ones only in the game's Toggle mode for that key).
   bool remember_automap = false;
@@ -117,5 +142,7 @@ const char* enemy_tier_name(int tier);  // "named", "all": as the file has it
 bool enemy_tier_from_name(const char* name, int* out);
 const char* log_level_name(LogLevel level);  // "info", "warning", "error": as the file has it
 bool log_level_from_name(const char* name, LogLevel* out);
+const char* potion_when_name(int when);  // "fits", "percent", "points": as the file has it
+bool potion_when_from_name(const char* name, int* out);
 
 }  // namespace d2rcc::config

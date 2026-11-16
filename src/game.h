@@ -105,6 +105,19 @@ bool town_level(int level);  // the five towns' level ids
 // client's unit tables change as its game loop runs there.
 bool has_client_units();
 size_t client_units(uint32_t type, Unit** out, size_t cap);  // every unit of a type the client knows
+
+// What the server's game has, read where the game keeps it (sites::ServerUnitFacts; the server thread only, as the game
+// changes it there): its live units of a type (monsters and items), one by its id, and the monsters it keeps of the rooms
+// it has let go (made again with those ids as their rooms are built again; one saved dead comes back as a corpse).
+bool has_game_units();
+size_t game_units(void* game, uint32_t type, Unit** out, size_t cap);
+Unit* game_unit(void* game, uint32_t type, uint32_t id);
+bool has_saved_monsters();
+struct SavedMonster {
+  uint32_t id = 0;
+  bool dead = false;  // saved in mode 12 or 0: the room's fill makes it again as a corpse
+};
+size_t saved_monsters(void* game, SavedMonster* out, size_t cap);
 bool has_projection();   // the above-head point, the graphics mode and the render size are all known
 bool hd_graphics();      // false in legacy graphics
 bool render_size(int* w, int* h);  // what projected points are measured in
@@ -287,6 +300,31 @@ void identify_item(void* game, Unit* player, Unit* item);
 // next item.
 bool has_key_check();
 bool carries_key(Unit* player);
+
+// Auto potions (server thread, but for the sound). A potion is drunk the way a belt key or a right click drinks it: the
+// client's use request (potions.h builds it) handed to the server's own handler of it, which checks it (the item where
+// the request says, usable, nothing else on the cursor, the potions above it in the belt moving down as the request
+// says) and does all the rest. Whether the item goes is ShouldRemoveOnUse's answer, asked through its entry as the
+// client and the server ask it. Where an item is: its mode (unit_mode: 0 stored, 2 the belt), its page (0 the
+// inventory grid) and its place in it (x and y; a belt item's x is its slot). A running potion's stream: the unit's stat
+// list of the potion's state, its stat a frame times the frames to its end (256ths still to come, 0 when none runs).
+bool has_potion_drinking();
+Unit* belt_item(Unit* player, int slot);                        // the item in a belt slot (0 .. 15), or null
+size_t inventory_items(Unit* player, Unit** out, size_t cap);   // the items stored in the inventory grid (page 0)
+bool item_place(Unit* item, int* x, int* y);
+bool holds_cursor_item(Unit* player);
+bool should_remove_on_use(Unit* item);
+int use_item_request(void* game, Unit* player, const uint8_t* request);  // the handler's answer; -1 not called
+int game_frame(void* game);  // the game's frame counter, -1 unknown
+int64_t stream_left(void* game, Unit* u, int state, int stat);
+// What stream_left sees, in words (the unit's stat list of the state, its end against the game's frame, its stats), for
+// a warning when a potion just drunk shows no stream (server thread).
+void describe_stream(void* game, Unit* u, int state, int stat, char* out, size_t size);
+// A bank's calc code, the bytes an Items row's calcs point into (server thread; null when not known).
+const uint8_t* calc_code(uint8_t bank, size_t* size);
+// UI thread: a sound played the way the client's belt routine plays a potion's use sound for a key press.
+bool has_sound();
+void play_sound(int sound);
 
 // The map, on the client's side (UI thread, where the game builds its rooms and its automap). The
 // local player's room (its path +0x20) is an ActiveRoom: the part of a DRLG room built for play.

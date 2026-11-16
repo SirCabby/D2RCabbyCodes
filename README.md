@@ -46,6 +46,11 @@ Press F7, or open the game's Esc menu, and the panel is there.
   (the character is reset and the points spent again).
 - **Exit before death** - a hit that would kill you is stopped at 1 life and the game saves and exits to the
   character screen, so the death is never recorded. Optionally also when life falls below a percentage.
+- **Auto potions** - healing and mana potions from your belt are drunk for you as they are needed, the way their belt
+  keys drink them: when a whole potion fits the life or mana you are missing (so none of it is lost), or below a
+  percent or a number you pick, counting what a potion already running still has to give. A rejuvenation is drunk
+  against a hit that would kill you, as if just before it, and optionally below a percent of life. Your mercenary can
+  be given potions from your belt too, and the inventory's potions are drunk when the belt has none.
 - **All areas terrorized** - every act is terrorized in every game, as if its Worldstone Shard had been used, and
   so is the Moo Moo Farm: every area a terror zone can take, for the whole game.
 - **Map reveal** - the whole map of the area you are in is revealed on the automap, and so is every area you
@@ -61,7 +66,9 @@ Press F7, or open the game's Esc menu, and the panel is there.
   named ones are marked where they stand. Only the monsters the game makes at an event come with it (the Chaos
   Sanctuary's seal bosses and Diablo, Baal's waves). A picker shows the named enemies only, or all enemies (every
   other monster that fights you gets a red dot, without a ring or a name), and a checkbox hides the named enemies'
-  names. The full-screen automap shows the whole area; the mini map only what fits in its box.
+  names. The full-screen automap shows the whole area; the mini map only what fits in its box. Two sliders set the
+  dots' size (the named enemies' and the others', 25 to 300 % of their own). A monster the game no longer has (taken
+  away by another mod, such as one that resets a boss's level, or killed out of sight) loses its mark within a second.
 - **Area names at exits** - the name of the area each exit leads to, on the automap: at a cave's entrance, a
   dungeon's stairs or a trap door, and at each opening where one area meets the next (the zone line between two
   outdoor areas, a town's gate), for the area you are in.
@@ -72,7 +79,8 @@ Press F7, or open the game's Esc menu, and the panel is there.
   first three areas, which the game itself throws away once nobody is near it, shows only while you are near.
 - **Unique items, set items and runes on the map** - three switches: an item of that kind lying on the ground of the
   area you are in gets an icon of its own on the automap until it is picked up - a gold star for a unique item, a green
-  gem for a set item, an orange rune stone for a rune - whether it just dropped or was left behind.
+  gem for a set item, an orange rune stone for a rune - whether it just dropped or was left behind. A slider sets the
+  icons' size (25 to 300 %).
 - **Area levels** - each area's monster level for the current difficulty after its name, in the automap's area
   text and in the waypoint list.
 - **Item level** - an item's level after its name in its tooltip, as in "Grand Charm (91)": weapons, armor, rings,
@@ -211,10 +219,13 @@ arguments (`scripts/d2r-loader.sh` does this with umu-run; adapt its paths), wit
   the log has what the plugin found at start-up.
 - The D2RLoader console (Ctrl+` when enabled in the loader's settings) has a `cabbycodes` command:
   `status`, `panel`, `god|mana|stamina|exit|bars|bossbar|map|ilvl on|off`, `landmarks|enemies|exits on|off`
-  (landmarks, enemies and area names at exits on the map), `enemytier named|all`, `enemynames on|off`, `exp <multiplier>`, `dmg <multiplier>`,
+  (landmarks, enemies and area names at exits on the map), `enemytier named|all`, `enemynames on|off`,
+  `iconsize named|enemy|item <percent>` (the map's icons' size), `exp <multiplier>`, `dmg <multiplier>`,
   `speed <percent>`, `merc|minions|unfreezable|unpoisonable|uncursable|tp|id|potions|keys|gold|durability on|off`,
   `passivemerc|passiveminions on|off` (your mercenary or your summons fight nothing),
   `revives on|off` (your revives stay until they die),
+  `autoheal|automana|autorejuv|automerc on|off` (healing and mana potions, a rejuvenation against a lethal hit, the
+  mercenary's potions drunk for you),
   `imbue|addsockets|personalize on|off` (Charsi's, Larzuk's and Anya's service without its quest),
   `cube on|off` (cube recipes use nothing up),
   `requirements|mercrequirements on|off` (your gear, or your mercenary's, without its level, Strength and
@@ -262,6 +273,14 @@ arguments (`scripts/d2r-loader.sh` does this with umu-run; adapt its paths), wit
 | `exit_before_death` | `false` | Leave the game instead of dying. |
 | `exit_below_life_percent` | `0` | Also leave when life falls below this percent (0 = only on a lethal hit). |
 | `exit_method` | `save_and_exit` | `save_and_exit` (the game's own, back to the character screen) or `force_close` (ends the process; progress since the last save is lost). |
+| `auto_healing_potions` | `false` | Healing potions from your belt drunk for you as they are needed. |
+| `auto_healing_when` | `fits` | When: `fits` (the life you are missing holds a whole potion), `percent` or `points` (life below the line); none while a potion of the kind is still running, as a second one heals no faster. |
+| `auto_healing_below_percent`, `auto_healing_below_life` | `50`, `200` | The two lines (1 to 99 percent; points of life). |
+| `auto_mana_potions`, `auto_mana_when`, `auto_mana_below_percent`, `auto_mana_below_points` | `false`, `fits`, `30`, `50` | The same for mana potions. |
+| `auto_rejuvenation` | `false` | A hit that would kill you is met with a rejuvenation from your belt, as if drunk just before it (the smallest one that is enough; none when none is). |
+| `auto_rejuvenation_below_percent` | `0` | Also drink one when life falls below this percent (0 = lethal hits only). |
+| `auto_potions_mercenary`, `auto_potions_mercenary_below_percent` | `false`, `50` | Your mercenary is given a healing potion (with none, a rejuvenation) from your belt when its life falls below this percent (none while one it drank is still running). |
+| `auto_potions_from_inventory` | `true` | When the belt has none of the kind wanted, potions in the inventory grid are drunk too. |
 | `terror_all_areas` | `false` | Every act terrorized in every game, as if each act's Worldstone Shard had been used, and the Moo Moo Farm too. |
 | `area_level_automap` | `false` | The area's level after its name in the automap's area text. |
 | `area_level_waypoints` | `false` | The area's level after each destination in the waypoint list. |
@@ -276,6 +295,9 @@ arguments (`scripts/d2r-loader.sh` does this with umu-run; adapt its paths), wit
 | `map_unique_items` | `false` | A unique item on the ground of the area you are in gets a gold star on the automap until it is picked up. |
 | `map_set_items` | `false` | ... a set item a green gem. |
 | `map_runes` | `false` | ... a rune an orange rune stone. |
+| `map_named_icon_size` | `100` | The size of a named enemy's dot ringed in orange on the automap and the mini map, in percent of its own (25 to 300); its name moves up as it grows. |
+| `map_enemy_icon_size` | `100` | ... every other enemy's red dot. |
+| `map_item_icon_size` | `100` | ... the unique, set and rune items' icons. |
 | `item_level` | `false` | An item's level after its name in its tooltip: weapons, armor, rings, amulets, charms and jewels. |
 | `monster_health_bars` | `false` | A short life bar above every enemy on screen (HD graphics). |
 | `boss_health_bar` | `false` | An act boss's name and life at the top centre of the screen while it is near. |
@@ -315,6 +337,13 @@ so, and what you ask for by name.
   fall. A character loaded at 1 life will not be thrown out on entry. While the exit is in flight every lethal
   hit is held at 1 life. `force_close` is the fallback if the loader cannot deliver the Save and Exit; it keeps
   the character alive at its last save.
+- **Auto potions** drink as a belt key does, through the game's own use of an item: the potion is used up (unless
+  Infinite potions is on), the potions above it in the belt slide down, and the drink sound plays. In this game a
+  second potion drunk while one still heals does not heal faster - its healing is added to the end - and what is left
+  of a potion is thrown away the moment life (or mana) is full, so the triggers count what a running potion still has
+  to give and drink the biggest potion that fits. Only a rejuvenation heals at once. Nothing is drunk in town, while
+  dead, or while an item is on the cursor (the game itself refuses then). Exit before death's own threshold, when you
+  set one above a potion's line, leaves the game before a potion is drunk.
 - **All areas terrorized.** A Worldstone Shard terrorizes its act for the rest of the game: the game applies the
   act's own zone (every area of the act a terror zone can take) as a "manual" terror, which the half-hour rotation
   never takes off. With the switch on, the plugin does the same for all five acts in every game, and for the Moo Moo
@@ -329,7 +358,11 @@ so, and what you ask for by name.
   It is still a cheat plugin, not a guarantee.
 - **Other plugins.** All hooks into the game go through D2RLoader, which tracks them but cannot put two plugins'
   hooks on one routine. If another plugin owns a routine CabbyCodes needs, that cheat is greyed out with the reason
-  in the panel. A routine another plugin has hooked is still found when CabbyCodes only reads or calls it. The map's
+  in the panel; a cheat that can still do part of its work stays on, with what it cannot do written under it
+  (Cannot be cursed, when another plugin holds the curse routine, ends a curse a server frame after it lands). The
+  log names the plugin that holds the routine. A routine another plugin has hooked is still found when CabbyCodes
+  only reads or calls it. Rejuvenation before a lethal hit and Exit before death settle a lethal hit as the game's
+  damage routine ends, so they keep working when another plugin holds the kill decision. The map's
   enemies, area names, chests and items work alongside D2R Reimagined's loot filter (Pyre's) and MapSense, which
   hook the automap's own unit draw (earlier releases greyed them out next to either). Reimagined's Gem Bag refuses to
   act while anything is hooked on the game's item notice: CabbyCodes hooks it only once Identify on pickup or a map
@@ -528,9 +561,9 @@ so, and what you ask for by name.
 - **Chests and items on the map.** The chests of an area are found as you enter it: the game is let make all of the
   area's rooms at once (as for the named enemies), so the chests it rolls at random are there as well as the ones its
   layout places, and each keeps its icon until it is opened. Items are what lies on the ground of the area you are in:
-  what monsters and chests drop, read again after each drop, and what was left behind there; an item's icon goes when
-  it is picked up. Only icons are drawn, no names: Show Items names an item when you are near it. In legacy graphics the
-  items are crosses in their colors (gold, green, orange).
+  what monsters and chests drop, read again after each drop, and what was left behind there; an item's icon goes the
+  moment it is picked up. Only icons are drawn, no names: Show Items names an item when you are near it. In legacy graphics the items are crosses in their
+  colors (gold, green, orange).
 - **Area names at exits** are found as you enter an area: a warp (a cave's entrance, stairs, a trap door) by the
   game's own link between its room and the area at its other end, a border by where its rooms meet the next area's
   and where a player can walk across. Where two areas meet, each names the other on its own side, and only the
@@ -569,8 +602,8 @@ The plugin hooks a handful of the game's own routines through the loader:
 
 | Routine | Used for |
 |---|---|
-| player stat regeneration (every server frame) | the tick: status, refills, the speed bonus, arming exit before death |
-| damage application and the kill decision | god mode (a hit on you does nothing but its damage, which your life cannot lose), holding a lethal hit at 1 life, the damage multiplier, invincible mercenary and minions, cannot be frozen or poisoned |
+| player stat regeneration (every server frame) | the tick: status, refills, the speed bonus, arming exit before death, auto potions (a potion is drunk through the game's own handler of the client's use request, the one a belt key's request reaches) |
+| damage application and the kill decision | god mode (a hit on you does nothing but its damage, which your life cannot lose), holding a lethal hit at 1 life, a rejuvenation against a lethal hit (both settled as the damage application ends: before the kill decision, which is only the last guard), the damage multiplier, invincible mercenary and minions, cannot be frozen or poisoned |
 | "may this stat go down?" (asked by every stat writer before it lowers a value) | god mode: the answer is no for a player's life, whatever lowers it |
 | the player death penalties | last line of defence: leave before the death is counted |
 | skill mana cost | infinite mana: the local player's skills cost 0 on the server and in the client's prediction |
@@ -591,7 +624,7 @@ The plugin hooks a handful of the game's own routines through the loader:
 | a tome's quantity update | infinite tomes: the charge a use takes is not taken |
 | the key use (a locked chest or door asks it for a key) | infinite keys: the lock opens and the key stays, when you carry one |
 | a hit's wear on a weapon or armor piece, and Impale's wear on its weapon | no durability loss: the wear is not rolled for your gear |
-| a curse skill's step for one unit in its range, and the Cursed monster modifier's | cannot be cursed: the step is not made for you, so nothing is put on |
+| a curse skill's step for one unit in its range, and the Cursed monster modifier's | cannot be cursed: the step is not made for you, so nothing is put on (while another plugin holds the curse skill's step, a curse is ended from the tick, a server frame after it lands) |
 | the payment every vendor takes its price with | infinite gold: it answers "paid" and takes nothing |
 | a town portal's cast, the maker of the portal at its destination, and a portal's use | home town: the portal at the destination is made in the home town (its act made first when no player has been there in this game), and a portal that leads into another act takes you there with the game's own move to a level, the one waypoints take |
 | the server's handler of a dead player's request to wake | home town: the game wakes you in the town of the act you died in, as always, and you are taken on to the home town with the same move |

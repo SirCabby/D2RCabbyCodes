@@ -44,6 +44,7 @@
 #include "hometown.h"
 #include "npcservice.h"
 #include "passive.h"
+#include "potions.h"
 #include "requirements.h"
 #include "revive.h"
 #include "version.h"
@@ -148,7 +149,7 @@ void log_settings() {
        "noaffixes=%d unfreezable=%d unpoisonable=%d uncursable=%d tp=%d id=%d "
        "autoid=%d potions=%d keys=%d gold=%d imbue=%d addsockets=%d personalize=%d cube=%d requirements=%d/%d "
        "durability=%d home=%d "
-       "map=%d enemies=%d/%s/names=%d landmarks=%d exits=%d keep map=%d items=%d unfiltered=%d (remembered %d/%d/%d) log=%d/%s "
+       "map=%d enemies=%d/%s/names=%d icons=%d/%d/%d%% landmarks=%d exits=%d keep map=%d items=%d unfiltered=%d (remembered %d/%d/%d) log=%d/%s "
        "trace=%d",
        static_cast<double>(g_settings.damage_multiplier), g_settings.invincible_mercenary,
        g_settings.invincible_minions, g_settings.passive_mercenary, g_settings.passive_minions,
@@ -160,10 +161,19 @@ void log_settings() {
        g_settings.infinite_cube_ingredients, g_settings.ignore_requirements, g_settings.ignore_requirements_mercenary,
        g_settings.no_durability_loss, g_settings.home_town, g_settings.reveal_map,
        g_settings.map_named_enemies, config::enemy_tier_name(g_settings.map_enemy_tier), g_settings.map_enemy_names,
+       g_settings.map_named_icon_size, g_settings.map_enemy_icon_size, g_settings.map_item_icon_size,
        g_settings.map_landmarks, g_settings.map_exit_names, g_settings.remember_automap,
        g_settings.remember_show_items, g_settings.remember_show_items_unfiltered, g_settings.automap_was_open,
        g_settings.show_items_was_on, g_settings.show_items_unfiltered_was_on, g_settings.logging,
        config::log_level_name(g_settings.log_level), g_settings.trace);
+  logf("settings: auto potions: healing=%d/%s/%d%%/%d mana=%d/%s/%d%%/%d rejuvenation=%d/%d%% mercenary=%d/%d%% "
+       "inventory=%d",
+       g_settings.auto_healing_potions, config::potion_when_name(g_settings.auto_healing_when),
+       g_settings.auto_healing_below_percent, g_settings.auto_healing_below_life, g_settings.auto_mana_potions,
+       config::potion_when_name(g_settings.auto_mana_when), g_settings.auto_mana_below_percent,
+       g_settings.auto_mana_below_points, g_settings.auto_rejuvenation, g_settings.auto_rejuvenation_below_percent,
+       g_settings.auto_potions_mercenary, g_settings.auto_potions_mercenary_below_percent,
+       g_settings.auto_potions_from_inventory);
 }
 
 const char* level_words(LogLevel least) {
@@ -289,6 +299,7 @@ void __cdecl ui_pump(const D2RL::PluginContext* ctx, void*) noexcept {
     mapreveal::on_ui(now);
     maploot::on_ui(now);  // the map's item icons loaded by the game's sprite loader, once
     remember::on_ui(now);
+    potions::on_ui();  // a potion drunk for you: its drink sound, as the client plays it for a belt key
   }
   // A refused re-queue would end the chain; the watchdog then probes again.
   perf::Timer timer(perf::kUiRequeue);
@@ -361,6 +372,7 @@ void start_pump() {
   dropodds::set_services(ctx, g_tables);
   itemseed::set_services(ctx, g_tables);
   consumables::set_services(ctx, g_tables);
+  potions::set_services(ctx, g_tables);
   curses::set_services(ctx, g_tables);
   hometown::set_services(ctx, g_tables);
   revive::set_services(ctx, g_tables);
@@ -764,6 +776,8 @@ D2RL::ConsoleCommandResult __cdecl on_console(D2R::Game::Client*, const D2RL::Co
                                      {"tp", cheats::kInfiniteTownPortal}, {"id", cheats::kInfiniteIdentify},
                                      {"autoid", cheats::kAutoIdentify},
                                      {"potions", cheats::kInfinitePotions}, {"keys", cheats::kInfiniteKeys},
+                                     {"autoheal", cheats::kAutoHealing}, {"automana", cheats::kAutoMana},
+                                     {"autorejuv", cheats::kAutoRejuv}, {"automerc", cheats::kAutoMercPotions},
                                      {"durability", cheats::kNoDurabilityLoss}, {"tz", cheats::kTerrorAll},
                                      {"map", cheats::kRevealMap}, {"enemies", cheats::kMapEnemies},
                                      {"landmarks", cheats::kMapLandmarks}, {"exits", cheats::kMapExits},
@@ -853,6 +867,32 @@ D2RL::ConsoleCommandResult __cdecl on_console(D2R::Game::Client*, const D2RL::Co
     overlay::on_setting_changed();
     say(on ? "cabbycodes: named enemies' names on the map: on" : "cabbycodes: named enemies' names on the map: off");
     return D2RL::ConsoleCommandResult::Handled;
+  }
+  if (!std::strncmp(args, "iconsize ", 9)) {
+    // A map icon's size: iconsize named|enemy|item <percent>.
+    struct Which {
+      const char* word;
+      cheats::MapIcon icon;
+      const char* what;
+    };
+    static const Which kWhich[] = {{"named ", cheats::MapIcon::kNamed, "named enemies' icon"},
+                                   {"enemy ", cheats::MapIcon::kEnemy, "other enemies' icon"},
+                                   {"item ", cheats::MapIcon::kItem, "items' icons"}};
+    const char* rest = args + 9;
+    for (const Which& w : kWhich) {
+      const size_t n = std::strlen(w.word);
+      if (std::strncmp(rest, w.word, n)) continue;
+      char* end = nullptr;
+      const long pct = std::strtol(rest + n, &end, 10);
+      if (end == rest + n) return D2RL::ConsoleCommandResult::InvalidArguments;
+      cheats::set_map_icon_size(w.icon, static_cast<int>(pct));
+      overlay::on_setting_changed();
+      std::snprintf(line, sizeof(line), "cabbycodes: the %s on the map: %d %% of its own size", w.what,
+                    cheats::map_icon_size(w.icon));
+      say(line);
+      return D2RL::ConsoleCommandResult::Handled;
+    }
+    return D2RL::ConsoleCommandResult::InvalidArguments;
   }
   if (!std::strncmp(args, "chesttier ", 10)) {
     int tier = 1;
@@ -1073,6 +1113,27 @@ D2RL::ConsoleCommandResult __cdecl on_console(D2R::Game::Client*, const D2RL::Co
     say(line);
   }
   {
+    // Auto potions: the switches and their triggers, why they cannot work, what was drunk this session and what is in
+    // reach now.
+    const potions::Stats ps = potions::stats();
+    const char* why = cheats::why_not(cheats::kAutoHealing);
+    std::snprintf(line, sizeof(line),
+                  "auto potions: healing=%d (%s %d%%/%d) mana=%d (%s %d%%/%d) rejuvenation=%d (below %d%%) mercenary=%d "
+                  "(below %d%%) inventory=%d%s%s; drunk: %u healing, %u mana, %u rejuvenation (%u against a lethal "
+                  "hit), %u for the mercenary, %u refused; in reach %d healing (the best %d for you, life %d), %d "
+                  "mana (%d), %d rejuvenation%s",
+                  cheats::enabled(cheats::kAutoHealing), config::potion_when_name(cheats::healing_when()),
+                  cheats::healing_percent(), cheats::healing_points(), cheats::enabled(cheats::kAutoMana),
+                  config::potion_when_name(cheats::mana_when()), cheats::mana_percent(), cheats::mana_points(),
+                  cheats::enabled(cheats::kAutoRejuv), cheats::rejuv_below_percent(),
+                  cheats::enabled(cheats::kAutoMercPotions), cheats::merc_potion_percent(),
+                  cheats::potions_from_inventory(), why ? " - " : "", why ? why : "", ps.healing, ps.mana, ps.rejuv,
+                  ps.saved, ps.mercenary, ps.refused, ps.healing_in_reach, ps.healing_amount, ps.life_top,
+                  ps.mana_in_reach, ps.mana_amount, ps.rejuv_in_reach,
+                  ps.cursor_item ? "; an item on the cursor holds them back" : "");
+    say(line);
+  }
+  {
     // Enemies without immunities or affixes: the switches, why each cannot work, and what they did this session.
     const enemies::Stats es = enemies::stats();
     const char* why_i = cheats::why_not(cheats::kNoImmunities);
@@ -1156,6 +1217,17 @@ D2RL::ConsoleCommandResult __cdecl on_console(D2R::Game::Client*, const D2RL::Co
                   cheats::enabled(cheats::kMapSets), cheats::enabled(cheats::kMapRunes), ls.items, ls.items_seen,
                   ls.picked_up, ls.reads, ls.icons_loaded ? "loaded" : ls.icons_why ? ls.icons_why : "not loaded");
     say(line);
+    std::snprintf(line, sizeof(line),
+                  "map: icon sizes named %d %%, enemies %d %%, items %d %%; checked once a second against what the game "
+                  "has (%s): %u enemies' marks let go as their monster died out of sight or was gone, %u items found off "
+                  "the ground with no pick-up's notice",
+                  cheats::map_icon_size(cheats::MapIcon::kNamed), cheats::map_icon_size(cheats::MapIcon::kEnemy),
+                  cheats::map_icon_size(cheats::MapIcon::kItem),
+                  !game::has_game_units()        ? "the game's unit lists not found"
+                  : !game::has_saved_monsters() ? "the rooms let go not read: live monsters only - no enemy mark goes"
+                                                : "its units and the rooms it let go",
+                  ms.gone, ls.off_ground);
+    say(line);
   }
   const terror::Stats terror_stats = terror::stats();
   const char* terror_why = cheats::why_not(cheats::kTerrorAll);
@@ -1188,12 +1260,13 @@ D2RL::ConsoleCommandResult __cdecl on_console(D2R::Game::Client*, const D2RL::Co
       "noimmunities on|off | noaffixes on|off | "
       "unfreezable on|off | "
       "unpoisonable on|off | uncursable on|off | tp on|off | id on|off | autoid on|off | potions on|off | "
-      "keys on|off | "
+      "keys on|off | autoheal on|off | automana on|off | autorejuv on|off | automerc on|off | "
       "gold on|off | imbue on|off | addsockets on|off | personalize on|off | cube on|off | requirements on|off | "
       "mercrequirements on|off | durability on|off | "
       "home 0..5 | "
       "map on|off | enemies on|off | landmarks on|off | exits on|off | chests on|off | "
-      "enemytier named|all | enemynames on|off | chesttier super|chests|openable | uniques on|off | sets on|off | runes on|off | ilvl on|off | keepmap on|off | "
+      "enemytier named|all | enemynames on|off | iconsize named|enemy|item <percent> | "
+      "chesttier super|chests|openable | uniques on|off | sets on|off | runes on|off | ilvl on|off | keepmap on|off | "
       "keepitems on|off | "
       "keepunfiltered on|off | log on|off | "
       "loglevel info|warning|error | respec | preset [save|load <name>] | "

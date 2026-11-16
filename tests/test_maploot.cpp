@@ -103,6 +103,15 @@ static void rules() {
   CHECK(item_kind(2, true) == kItemRune && item_kind(7, false) == kItemUnique && item_kind(5, false) == kItemSet);
   CHECK(item_kind(4, false) == kItemNone && item_kind(6, false) == kItemNone && item_kind(8, false) == kItemNone);
   CHECK(on_ground(3) && on_ground(5) && !on_ground(0) && !on_ground(4) && !on_ground(1));
+  // A picked-up item stays off the map while the client still has it on its ground, two seconds at the most; then it
+  // may be marked again (dropped back).
+  CHECK(picked_held(true, 3, 0) && picked_held(true, 5, 16) && picked_held(true, 3, kPickedHoldMs));
+  CHECK(!picked_held(true, 3, kPickedHoldMs + 1));
+  CHECK(!picked_held(false, 3, 0) && !picked_held(true, 0, 0) && !picked_held(true, 4, 0));  // gone, stored, cursor
+  // The game's own unit of a marked item: taken when the game has it off the ground; not known when it has none (its
+  // room let go, the item saved with it).
+  CHECK(taken_off(true, 0) && taken_off(true, 1) && taken_off(true, 2) && taken_off(true, 4));
+  CHECK(!taken_off(true, 3) && !taken_off(true, 5) && !taken_off(false, 0) && !taken_off(false, 4));
   const Tint gold = item_tint(kItemUnique), green = item_tint(kItemSet), orange = item_tint(kItemRune);
   CHECK(std::fabs(gold.r - 199 / 255.0f) < 1e-6f && green.r == 0.0f && orange.r == 1.0f && orange.b == 0.0f);
 }

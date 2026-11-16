@@ -8,8 +8,11 @@
 //   SUNITDMG_ExecuteEvents        a hit is about to be applied: exit-before-death clamps it, the damage
 //                                 multiplier scales yours and your minions', a protected pet's is
 //                                 emptied, freeze and poison are taken off hits on you, and under god
-//                                 mode everything a hit on you does but its damage
-//   SUNITDMG_FinalizeDamage       the kill decision: exit-before-death, god mode (and pet protection) undo it
+//                                 mode everything a hit on you does but its damage; at its end (the game's
+//                                 own code through, the killed flag set) a kill of yours is settled: a
+//                                 rejuvenation as if drunk before the hit, else exit-before-death's 1 life
+//   SUNITDMG_FinalizeDamage       the kill decision: the last guard - exit-before-death, god mode (and pet
+//                                 protection) undo a kill that still arrives
 //   protected-stat test           god mode: a player's life may not go down, whoever lowers it, but to its top when
 //                                 it is above it (any thread: the test D2RCore's stat writers ask before they lower
 //                                 a value; a thunk hands on the unit the writer keeps in rdi)

@@ -24,6 +24,7 @@
 #include "loot.h"
 #include "maploot.h"
 #include "mapmarks.h"
+#include "potions.h"
 #include "remember.h"
 #include "sites.h"
 #include "terror.h"
@@ -44,6 +45,7 @@ volatile LONG g_forced = 0;      // the toggle key (or the console) put the pane
 volatile LONG g_user_hidden = 0; // the toggle key hid it while the pause menu is up
 volatile LONG g_pause_open = 0;  // the game's pause menu (Esc) is up
 bool g_was_paused = false;
+bool g_focused = false;  // the game's window had the focus at this frame (present thread, lock held)
 char g_ini_path[MAX_PATH] = {};
 float g_scale = 1.0f;  // the style scale (window height / 900), for fixed-size controls
 ImFont* g_hud_font = nullptr;  // the health bars' text: a bold system font, or ImGui's own
@@ -150,6 +152,21 @@ void toggle(const char* how) {
   }
 }
 
+#ifndef CURSOR_SUPPRESSED
+#define CURSOR_SUPPRESSED 0x00000002  // winuser.h has it from WINVER 0x0602: touch or pen input, no cursor shown
+#endif
+
+// The mouse cursor is the game's, over the panel too. The game sets it at every frame, from its cursor's draw routine,
+// and at each WM_SETCURSOR: its hand, or no cursor of the system's while it draws the cursor into the frame itself (an
+// item held on the cursor, a controller's cursor), where the panel covers it. Only then, and only over the panel, does
+// ImGui draw a cursor of its own (draw_panel), so there are never two.
+bool system_cursor_hidden() {
+  CURSORINFO ci{};
+  ci.cbSize = sizeof(ci);
+  if (!GetCursorInfo(&ci) || (ci.flags & CURSOR_SUPPRESSED)) return false;
+  return !(ci.flags & CURSOR_SHOWING) || !ci.hCursor;
+}
+
 LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
   // The window closed in the middle of a game (its close box, Alt+F4): the game shuts down right after, its UI last, and
   // the map's icons must not be held by then.
@@ -181,13 +198,8 @@ LRESULT CALLBACK subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         }
       }
     }
-    if (g_visible && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
-      ImGuiLock guard;
-      if (ImGui::GetIO().WantCaptureMouse) {
-        SetCursor(LoadCursorA(nullptr, reinterpret_cast<LPCSTR>(IDC_ARROW)));
-        return TRUE;
-      }
-    }
+    // WM_SETCURSOR goes on to the game, over the panel too: the cursor is the game's (see system_cursor_hidden). An
+    // arrow set here was the game's hand again at its next frame and the arrow at the next mouse move: a flicker.
     if (swallow) return msg == WM_INPUT ? DefWindowProcW(hwnd, msg, wp, lp) : 0;
   }
   return DefSubclassProc(hwnd, msg, wp, lp);
@@ -210,9 +222,26 @@ void changed(const char* what, const char* state) {
   on_setting_changed();
 }
 
+// A map icon's size in percent of its own: the map shows each value as the slider moves, the file gets it once the
+// slider is let go.
+void icon_size_slider(cheats::MapIcon icon, const char* label, const char* what, const char* help) {
+  int pct = cheats::map_icon_size(icon);
+  ImGui::SetNextItemWidth(ImGui::CalcTextSize("300 %").x + ImGui::GetStyle().FramePadding.x * 2.0f + 120.0f);
+  if (ImGui::SliderInt(label, &pct, config::kMapIconMin, config::kMapIconMax, "%d %%", ImGuiSliderFlags_AlwaysClamp))
+    cheats::set_map_icon_size(icon, pct);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    char state[16];
+    std::snprintf(state, sizeof(state), "%d %%", cheats::map_icon_size(icon));
+    changed(what, state);
+  }
+  help_marker(help);
+}
+
 void cheat_row(cheats::Kind k, const char* label, const char* help) {
   const char* why = cheats::why_not(k);
   const bool available = why == nullptr;
+  // What it does not do here (a part of it another plugin holds), under a switch that works otherwise.
+  const char* limit = available ? cheats::limit(k) : nullptr;
   bool v = cheats::enabled(k);
   if (!available) ImGui::BeginDisabled();
   if (ImGui::Checkbox(label, &v)) {
@@ -223,9 +252,9 @@ void cheat_row(cheats::Kind k, const char* label, const char* help) {
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip()) {
     ImGui::PushTextWrapPos(400.0f);
     ImGui::TextUnformatted(help);
-    if (!available) {
+    if (!available || limit) {
       ImGui::Separator();
-      ImGui::TextUnformatted(why);
+      ImGui::TextUnformatted(available ? limit : why);
     }
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
@@ -233,6 +262,8 @@ void cheat_row(cheats::Kind k, const char* label, const char* help) {
   if (!available) {
     ImGui::SameLine();
     ImGui::TextDisabled("(%s)", why);
+  } else if (limit) {
+    ImGui::TextDisabled("   %s", limit);
   }
 }
 
@@ -401,6 +432,60 @@ void draw_character(const cheats::Status& st) {
   if (!result.empty()) ImGui::TextDisabled("%s", result.c_str());
 }
 
+// Under a potion switch: when it is drunk (the picker), and the line for the two that have one.
+const char* const kPotionWhen[potions::kWhenCount] = {"When it fits", "Below a percent", "Below a number"};
+void potion_trigger(cheats::Kind k, bool mana, float when_width, float number_width) {
+  const bool on = cheats::enabled(k) && !cheats::why_not(k);
+  const char* name = cheats::name(k);
+  int when = mana ? cheats::mana_when() : cheats::healing_when();
+  if (!on) ImGui::BeginDisabled();
+  ImGui::Indent();
+  ImGui::PushID(name);
+  ImGui::SetNextItemWidth(when_width);
+  if (ImGui::Combo("##when", &when, kPotionWhen, potions::kWhenCount)) {
+    if (mana) cheats::set_mana_when(when);
+    else cheats::set_healing_when(when);
+    changed(name, config::potion_when_name(when));
+  }
+  if (when == static_cast<int>(potions::When::kBelowPercent)) {
+    int pct = mana ? cheats::mana_percent() : cheats::healing_percent();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(number_width);
+    if (ImGui::SliderInt("##percent", &pct, 1, 99, mana ? "%d %% mana" : "%d %% life")) {
+      if (mana) cheats::set_mana_percent(pct);
+      else cheats::set_healing_percent(pct);
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) changed(name, "line changed");
+  } else if (when == static_cast<int>(potions::When::kBelowPoints)) {
+    int points = mana ? cheats::mana_points() : cheats::healing_points();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(number_width);
+    if (ImGui::InputInt(mana ? "mana##points" : "life##points", &points, 10, 100)) {
+      if (mana) cheats::set_mana_points(std::clamp(points, 1, 99999));
+      else cheats::set_healing_points(std::clamp(points, 1, 99999));
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) changed(name, "line changed");
+  }
+  ImGui::PopID();
+  ImGui::Unindent();
+  if (!on) ImGui::EndDisabled();
+}
+
+// Under a potion switch: what is in reach (the tick counts it once a second), and why nothing is drunk when that is so.
+// top: your life's top, for the note under When it fits (0: no note).
+void potion_reach(cheats::Kind k, int in_reach, int amount, int top, const char* what, bool cursor) {
+  if (!cheats::enabled(k) || cheats::why_not(k)) return;
+  if (cursor)
+    ImGui::TextDisabled("   an item is on the cursor: the game drinks nothing until it is put down");
+  else if (!in_reach)
+    ImGui::TextDisabled("   none in your belt%s", cheats::potions_from_inventory() ? " or inventory" : "");
+  else if (amount > 0)
+    ImGui::TextDisabled("   %d in reach; the best gives you %d %s%s", in_reach, amount, what,
+                        top > 0 && amount > top ? " (more than your whole life: When it fits never drinks it)" : "");
+  else
+    ImGui::TextDisabled("   %d in reach", in_reach);
+}
+
 }  // namespace
 
 // --- context -------------------------------------------------------------------------------
@@ -481,14 +566,16 @@ bool wants_draw() {
   if (vis) {
     // The physical buttons are the truth: a press or release the window never
     // got as a message (Raw Input can take them) is still the panel's.
-    const bool focused = GetForegroundWindow() == g_hwnd;
+    g_focused = GetForegroundWindow() == g_hwnd;
     static const int kVk[3] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
     for (int b = 0; b < 3; ++b) {
-      const bool down = focused && (GetAsyncKeyState(kVk[b]) & 0x8000) != 0;
+      const bool down = g_focused && (GetAsyncKeyState(kVk[b]) & 0x8000) != 0;
       if (io.MouseDown[b] != down) io.AddMouseButtonEvent(b, down);
     }
   } else {
-    // Input made while the panel is away is not the panel's.
+    // Input made while the panel is away is not the panel's, and neither is a cursor in a frame of the health bars.
+    g_focused = false;
+    io.MouseDrawCursor = false;
     io.ClearEventsQueue();
     io.ClearInputMouse();
     io.ClearInputKeys();
@@ -497,6 +584,14 @@ bool wants_draw() {
 }
 
 void draw_panel() {
+  // A cursor of ImGui's over the panel while the game shows none of the system's (system_cursor_hidden). The window
+  // under the mouse is the one before a modal's clear: a modal leaves the panel beneath it covering the game's cursor.
+  ImGuiIO& io = ImGui::GetIO();
+  io.MouseDrawCursor = g_focused && GImGui->HoveredWindowBeforeClear && system_cursor_hidden();
+  static volatile long said_cursor = 0;
+  if (io.MouseDrawCursor && log_once(&said_cursor))
+    logf("overlay: the game shows no cursor of the system's over the panel (it draws its own into the frame, beneath "
+         "the panel: an item held, a controller's cursor) - the panel draws one there");
   const cheats::Status st = cheats::status();
   // A free-size window: drag any edge or corner; the size and position are
   // remembered in the ini next to the settings. Controls stretch with it.
@@ -721,6 +816,88 @@ void draw_panel() {
       help_marker("Save and exit uses the game's own Save and Exit. Force close ends the game at once; anything "
                   "since the last save is lost, but so is the death.");
     }
+
+    ImGui::Spacing();
+    {
+      // Auto potions: drunk as a belt key (or a right click in the inventory) drinks them.
+      const potions::Stats ps = potions::stats();
+      const float when_width = ImGui::CalcTextSize(kPotionWhen[1]).x + style.FramePadding.x * 4.0f +
+                               ImGui::GetFrameHeight();
+      const float line_width = ImGui::CalcTextSize("99 % life").x + style.FramePadding.x * 6.0f;
+      cheat_row(cheats::kAutoHealing, "Drink healing potions",
+                "A healing potion from your belt is drunk for you as it is needed, the way its belt key drinks it. "
+                "When it fits: as soon as the life you are missing holds a whole potion, so none of it is lost (the "
+                "game throws away what is left of a potion the moment life is full). Below a percent or a number: "
+                "as soon as life falls below the line. A second potion drunk while one runs heals no faster in this "
+                "game (it is added to the end), so none is drunk until the one running is over. The biggest potion "
+                "that fits is drunk; when none fits, the smallest. Nothing is drunk in town, while dead, or while an "
+                "item is on the cursor (the game refuses then).");
+      potion_trigger(cheats::kAutoHealing, false, when_width, line_width);
+      potion_reach(cheats::kAutoHealing, ps.healing_in_reach, ps.healing_amount,
+                   cheats::healing_when() == static_cast<int>(potions::When::kFits) ? ps.life_top : 0, "life",
+                   ps.cursor_item);
+      cheat_row(cheats::kAutoMana, "Drink mana potions",
+                "The same for mana: a mana potion from your belt when it fits the mana you are missing (counting what "
+                "a running potion still has to give), or below a percent or a number of mana. A rejuvenation's mana "
+                "counts as it lands.");
+      potion_trigger(cheats::kAutoMana, true, when_width, line_width);
+      potion_reach(cheats::kAutoMana, ps.mana_in_reach, ps.mana_amount, 0, "mana", ps.cursor_item);
+      cheat_row(cheats::kAutoRejuv, "Rejuvenation before a lethal hit",
+                "A hit that would kill you is met with a Rejuvenation Potion (or a Full Rejuvenation) from your belt, "
+                "as if you had drunk it just before the hit: the hit lands on the life it brings, and you live when "
+                "that is enough. The smallest one that is enough is drunk; when none is, none is spent and the hit "
+                "kills as always (or Exit before death leaves). The slider also drinks one at once whenever life falls "
+                "below a percent of it. Rejuvenations are never drunk as ordinary healing potions.");
+      {
+        const bool on = cheats::enabled(cheats::kAutoRejuv) && !cheats::why_not(cheats::kAutoRejuv);
+        int pct = cheats::rejuv_below_percent();
+        if (!on) ImGui::BeginDisabled();
+        ImGui::Indent();
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("lethal hits only").x + style.FramePadding.x * 6.0f);
+        // At 0 only lethal hits drink one, which the damage hook meets (without it the switch has its line only).
+        if (ImGui::SliderInt("Also below##rejuv", &pct, 0, 99,
+                             pct                         ? "%d %% life"
+                             : potions::lethal_hooked() ? "lethal hits only"
+                                                        : "off"))
+          cheats::set_rejuv_below_percent(pct);
+        if (ImGui::IsItemDeactivatedAfterEdit()) changed("Rejuvenation line", "changed");
+        ImGui::Unindent();
+        if (!on) ImGui::EndDisabled();
+        potion_reach(cheats::kAutoRejuv, ps.rejuv_in_reach, 0, 0, "", ps.cursor_item);
+      }
+      cheat_row(cheats::kAutoMercPotions, "Potions for your mercenary",
+                "Your mercenary is given a healing potion from your belt when its life, counting what a running "
+                "potion still has to give, falls below the line (a potion heals a mercenary twice what it heals "
+                "you); with no healing potion in reach, a rejuvenation. As Shift and a belt key give it one.");
+      {
+        const bool on = cheats::enabled(cheats::kAutoMercPotions) && !cheats::why_not(cheats::kAutoMercPotions);
+        int pct = cheats::merc_potion_percent();
+        if (!on) ImGui::BeginDisabled();
+        ImGui::Indent();
+        ImGui::SetNextItemWidth(line_width);
+        if (ImGui::SliderInt("Below##merc", &pct, 1, 99, "%d %% life")) cheats::set_merc_potion_percent(pct);
+        if (ImGui::IsItemDeactivatedAfterEdit()) changed("Mercenary's potion line", "changed");
+        ImGui::Unindent();
+        if (!on) ImGui::EndDisabled();
+      }
+      {
+        const bool any = cheats::enabled(cheats::kAutoHealing) || cheats::enabled(cheats::kAutoMana) ||
+                         cheats::enabled(cheats::kAutoRejuv) || cheats::enabled(cheats::kAutoMercPotions);
+        bool inv = cheats::potions_from_inventory();
+        if (!any) ImGui::BeginDisabled();
+        if (ImGui::Checkbox("Also from the inventory", &inv)) {
+          cheats::set_potions_from_inventory(inv);
+          changed("Potions from the inventory", inv ? "ON" : "OFF");
+        }
+        if (!any) ImGui::EndDisabled();
+        help_marker("When your belt has none of the kind wanted, a potion from the inventory grid (not the stash or "
+                    "the Horadric Cube) is drunk instead, as a right click on it would.");
+        if (ps.healing + ps.mana + ps.rejuv + ps.mercenary)
+          ImGui::TextDisabled("   drunk: %u healing, %u mana, %u rejuvenation (%u against a lethal hit), %u for the "
+                              "mercenary",
+                              ps.healing, ps.mana, ps.rejuv, ps.saved, ps.mercenary);
+      }
+    }
   }
 
   if (section(kSecCharacter, "Character")) draw_character(st);
@@ -841,7 +1018,8 @@ void draw_panel() {
               "in orange on the automap with their name above it, as the game names town folk (a champion pack's name once, in "
               "the game's champion blue), however far away they are, from the moment you enter their area: the game "
               "is let make the whole area's monsters as you enter it (it would make a room's as you first came near "
-              "it), and the named ones are marked where they stand. They stay marked wherever you go until they die. "
+              "it), and the named ones are marked where they stand. They stay marked wherever you go until they die "
+              "(seen or not) or the game no longer has them (another mod took them away). "
               "Only the ones the game makes at an event come with it: the Chaos Sanctuary's seal bosses and Diablo, "
               "Baal's waves. Minions and your own pets get none, unless the picker below says all enemies.");
     {
@@ -871,6 +1049,17 @@ void draw_panel() {
       ImGui::Unindent();
       if (!on) ImGui::EndDisabled();
       help_marker("The name above a named enemy's dot. Off: the dot alone. Other enemies never get a name.");
+      if (!on) ImGui::BeginDisabled();
+      ImGui::Indent();
+      icon_size_slider(cheats::MapIcon::kNamed, "Named enemy icon size", "Named enemy icon size on the map",
+                       "How large the dot ringed in orange of the bosses, uniques, super uniques, champions and Heralds "
+                       "is on the automap and the mini map, in percent of its own size (25 to 300). Its name moves up "
+                       "as the dot grows. In legacy graphics the red cross.");
+      icon_size_slider(cheats::MapIcon::kEnemy, "Enemy icon size", "Enemy icon size on the map",
+                       "How large the red dot of every other enemy is (\"All enemies\"), in percent of its own size (25 "
+                       "to 300). In legacy graphics the red cross.");
+      ImGui::Unindent();
+      if (!on) ImGui::EndDisabled();
     }
     cheat_row(cheats::kMapExits, "Area names at exits",
               "The name of the area each exit leads to is written on the automap, for the area you are in and each "
@@ -920,6 +1109,19 @@ void draw_panel() {
     cheat_row(cheats::kMapRunes, "Runes on the map",
               "A rune lying on the ground gets an orange rune stone on the automap, the same way. In legacy graphics, "
               "an orange cross.");
+    {
+      const bool on = (cheats::enabled(cheats::kMapUniques) || cheats::enabled(cheats::kMapSets) ||
+                       cheats::enabled(cheats::kMapRunes)) &&
+                      !cheats::why_not(cheats::kMapUniques);
+      if (!on) ImGui::BeginDisabled();
+      ImGui::Indent();
+      icon_size_slider(cheats::MapIcon::kItem, "Item icon size", "Item icon size on the map",
+                       "How large the gold star, the green gem and the orange rune stone of the unique, set and rune "
+                       "items are on the automap and the mini map, in percent of their own size (25 to 300). In legacy "
+                       "graphics the cross in the item's color.");
+      ImGui::Unindent();
+      if (!on) ImGui::EndDisabled();
+    }
     if (const maploot::Stats ls = maploot::stats();
         (cheats::enabled(cheats::kMapUniques) || cheats::enabled(cheats::kMapSets) ||
          cheats::enabled(cheats::kMapRunes)) &&

@@ -68,16 +68,22 @@ int main() {
   CHECK(!s.no_enemy_immunities && !s.no_enemy_affixes);
   CHECK(!s.map_named_enemies && !s.map_landmarks && !s.map_exit_names);
   CHECK(s.map_enemy_tier == 0 && s.map_enemy_names);
+  CHECK(s.map_named_icon_size == 100 && s.map_enemy_icon_size == 100 && s.map_item_icon_size == 100);
   CHECK(!s.map_chests && s.map_chest_tier == 1 && !s.map_unique_items && !s.map_set_items && !s.map_runes);
   CHECK(s.logging && !s.trace);  // the log is written unless the file says otherwise,
   CHECK(s.log_level == d2rcc::LogLevel::kInfo);  // ... all of it
+  CHECK(!s.auto_healing_potions && s.auto_healing_when == 0 && s.auto_healing_below_percent == 50 &&
+        s.auto_healing_below_life == 200 && !s.auto_mana_potions && s.auto_mana_when == 0 &&
+        s.auto_mana_below_percent == 30 && s.auto_mana_below_points == 50 && !s.auto_rejuvenation &&
+        s.auto_rejuvenation_below_percent == 0 && !s.auto_potions_mercenary &&
+        s.auto_potions_mercenary_below_percent == 50 && s.auto_potions_from_inventory);
 
   // What a new install gets: the loader writes res/cabbycodes.toml the first time the plugin loads. Every key is
   // in it at the default the plugin has for it (written back unchanged), so the log is on there too.
   if (std::ifstream f{"res/cabbycodes.toml", std::ios::binary}) {
     const std::string shipped((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     Settings installed;
-    CHECK(parse(shipped, &installed) == 73);
+    CHECK(parse(shipped, &installed) == 89);
     CHECK(rewrite(shipped, Settings{}) == shipped);
     CHECK(installed.logging && installed.log_level == d2rcc::LogLevel::kInfo && !installed.trace);
   } else {
@@ -119,6 +125,15 @@ int main() {
   s.infinite_cube_ingredients = true;
   s.ignore_requirements = true;
   s.home_town = 5;
+  s.auto_healing_potions = true;
+  s.auto_healing_when = 1;
+  s.auto_healing_below_percent = 40;
+  s.auto_mana_when = 2;
+  s.auto_mana_below_points = 75;
+  s.auto_rejuvenation = true;
+  s.auto_rejuvenation_below_percent = 20;
+  s.auto_potions_mercenary = true;
+  s.auto_potions_from_inventory = false;
   s.reveal_map = true;
   s.map_enemy_tier = 1;
   s.map_enemy_names = false;
@@ -127,6 +142,8 @@ int main() {
   s.map_chests = true;
   s.map_chest_tier = 2;
   s.map_runes = true;
+  s.map_named_icon_size = 150;
+  s.map_item_icon_size = 60;
   s.item_level = true;
   s.remember_automap = true;
   s.remember_show_items_unfiltered = true;
@@ -155,6 +172,7 @@ int main() {
                   "map_landmarks = true\r\nmap_exit_names = true\r\n"
                   "map_chests = true\r\nmap_chest_tier = \"openable\"\r\nmap_unique_items = false\r\n"
                   "map_set_items = false\r\nmap_runes = true\r\n"
+                  "map_named_icon_size = 150\r\nmap_enemy_icon_size = 100\r\nmap_item_icon_size = 60\r\n"
                   "item_level = true\r\n"
                   "chronicle_only = true\r\n"
                   "extra_drops_elites_only = true\r\n"
@@ -171,17 +189,29 @@ int main() {
                   "infinite_gold = true\r\ninfinite_imbue = false\r\ninfinite_sockets = true\r\n"
                   "infinite_personalize = true\r\ninfinite_cube_ingredients = true\r\nignore_requirements = true\r\n"
                   "ignore_requirements_mercenary = false\r\nhome_town = 5\r\n"
+                  "auto_healing_potions = true\r\nauto_healing_when = \"percent\"\r\n"
+                  "auto_healing_below_percent = 40\r\nauto_healing_below_life = 200\r\n"
+                  "auto_mana_potions = false\r\nauto_mana_when = \"points\"\r\nauto_mana_below_percent = 30\r\n"
+                  "auto_mana_below_points = 75\r\nauto_rejuvenation = true\r\n"
+                  "auto_rejuvenation_below_percent = 20\r\nauto_potions_mercenary = true\r\n"
+                  "auto_potions_mercenary_below_percent = 50\r\nauto_potions_from_inventory = false\r\n"
                   "remember_automap = true\r\nremember_show_items = false\r\n"
                   "remember_show_items_unfiltered = true\r\n") != std::string::npos);
   CHECK(text.find("automap_was_open = true\r\nshow_items_was_on = false\r\nshow_items_unfiltered_was_on = true\r\n"
                   "logging = false\r\nlog_level = \"warning\"\r\n\r\n[d2rl]") != std::string::npos);
 
   Settings back;
-  CHECK(parse(text, &back) == 73);
+  CHECK(parse(text, &back) == 89);
   CHECK(back.cannot_be_cursed && back.infinite_gold && back.home_town == 5);
   CHECK(!back.infinite_imbue && back.infinite_sockets && back.infinite_personalize);
   CHECK(back.infinite_cube_ingredients);
   CHECK(back.ignore_requirements && !back.ignore_requirements_mercenary);
+  CHECK(back.auto_healing_potions && back.auto_healing_when == 1 && back.auto_healing_below_percent == 40 &&
+        back.auto_healing_below_life == 200);
+  CHECK(!back.auto_mana_potions && back.auto_mana_when == 2 && back.auto_mana_below_percent == 30 &&
+        back.auto_mana_below_points == 75);
+  CHECK(back.auto_rejuvenation && back.auto_rejuvenation_below_percent == 20 && back.auto_potions_mercenary &&
+        back.auto_potions_mercenary_below_percent == 50 && !back.auto_potions_from_inventory);
   CHECK(!back.logging && back.log_level == d2rcc::LogLevel::kWarning);
   CHECK(back.god_mode && back.exp_multiplier == 12.5f && back.move_speed_bonus == 150);
   CHECK(back.exit_method == ExitMethod::kForceClose && back.toggle_key == 0x2D);
@@ -199,6 +229,7 @@ int main() {
   CHECK(!back.map_named_enemies && back.map_landmarks && back.map_exit_names);
   CHECK(back.map_enemy_tier == 1 && !back.map_enemy_names);
   CHECK(back.map_chests && back.map_chest_tier == 2 && !back.map_unique_items && !back.map_set_items && back.map_runes);
+  CHECK(back.map_named_icon_size == 150 && back.map_enemy_icon_size == 100 && back.map_item_icon_size == 60);
   CHECK(back.remember_automap && !back.remember_show_items && back.remember_show_items_unfiltered);
   CHECK(back.automap_was_open && !back.show_items_was_on && back.show_items_unfiltered_was_on);
 
@@ -210,7 +241,7 @@ int main() {
   CHECK(filled.find("toggle_key = \"INSERT\"\nlogging = false\nlog_level = \"warning\"\ntrace = false\n") !=
         std::string::npos);
   Settings s3;
-  CHECK(parse(filled, &s3) == 73);
+  CHECK(parse(filled, &s3) == 89);
   CHECK(s3.map_enemy_tier == 1 && !s3.map_enemy_names);
   CHECK(s3.map_chests && s3.map_chest_tier == 2 && s3.map_runes && !s3.map_unique_items);
   CHECK(s3.cannot_be_cursed && s3.infinite_gold && s3.home_town == 5);
@@ -277,6 +308,11 @@ int main() {
   CHECK(parse("[cabbycodes]\npermanent_revives = 1\n", &s7) == 0 && !s7.permanent_revives);  // no bool: the default
   CHECK(parse("[cabbycodes]\nno_enemy_immunities = true\nno_enemy_affixes = true\n", &s7) == 2 &&
         s7.no_enemy_immunities && s7.no_enemy_affixes);
+  // The map icons' sizes: percent, 25 to 300; a number that is none leaves the default.
+  Settings s8;
+  CHECK(parse("[cabbycodes]\nmap_named_icon_size = 200\nmap_enemy_icon_size = 10\nmap_item_icon_size = 999\n", &s8) == 3);
+  CHECK(s8.map_named_icon_size == 200 && s8.map_enemy_icon_size == 25 && s8.map_item_icon_size == 300);
+  CHECK(parse("[cabbycodes]\nmap_item_icon_size = \"big\"\n", &s8) == 0 && s8.map_item_icon_size == 100);
   Settings s6;
   CHECK(parse("[cabbycodes]\ndamage_multiplier = 999\n", &s6) == 1 && s6.damage_multiplier == 100.0f);
   CHECK(parse("[cabbycodes]\ndamage_multiplier = 0.25\n", &s6) == 1 && s6.damage_multiplier == 1.0f);

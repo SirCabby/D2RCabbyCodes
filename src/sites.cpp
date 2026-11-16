@@ -685,6 +685,46 @@ const Spec kSpecs[kCount] = {
      "24 88 00 00 00 00 E8 ?? ?? ?? ?? 84 C0 74 01 CC 48 89 AC 24 80 00 00 00 48 8B CE 4C 89 64 24 58 4C 89 6C 24 50 "
      "4C 89 74 24 48 4C 89 7C 24 40 E8 ?? ?? ?? ?? 85 C0 0F 84",
      0, 0xD78F0},
+    // Auto potions. The use request's handler keeps its four arguments (game rcx, player rdx, request r8, the second
+    // pass r9b) in its frame before it clears the five places it builds.
+    {kUseItemRequest, "server: the client's use-item request (0x26)",
+     "40 55 53 56 57 41 54 41 56 48 8D AC 24 58 FF FF FF 48 81 EC A8 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 "
+     "90 00 00 00 45 33 E4 48 89 4C 24 70 BB 05 00 00 00 4C 89 65 88 8B F3 48 89 54 24 68 45 0F B6 F1 4C 89 44 24 78",
+     0, 0x4F40C0},
+    // The belt slot getter: the inventory's magic (0x01020304) checked, its belt page (1) asked for, the slot below 16,
+    // then the page's item array (+0x18) by the slot.
+    {kBeltItem, "inventory: the item in a belt slot",
+     "48 89 5C 24 10 57 48 83 EC 20 48 63 FA 48 8B D9 48 85 C9 75 10 88 4C 24 30 48 8D 4C 24 30 E8 ?? ?? ?? ?? EB ?? 81 "
+     "39 04 03 02 01 74 1C 48 8D 4C 24 30 C6 44 24 30 00 E8 ?? ?? ?? ?? 84 C0 74 01 CC 81 3B 04 03 02 01 75 ?? 4C 8D 05 "
+     "?? ?? ?? ?? BA 01 00 00 00 48 8B CB E8 ?? ?? ?? ?? 48 85 C0 74 ?? 83 FF 0F 77 ?? 48 8B 40 18 48 8B 04 F8",
+     0, 0x388390},
+    // The sound routine: a flag of the sound system's tested first (`cmp dword [rip+x], 0`), its five arguments kept.
+    {kPlaySound, "client: a sound played",
+     "40 55 56 57 41 56 41 57 48 8D 6C 24 D1 48 81 EC 00 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 0F 83 3D ?? ?? "
+     "?? ?? 00 41 8B F1 44 89 4C 24 30 41 8B F8 44 89 45 FF 4C 8B FA 44 8B F1 74",
+     0, 0x1A0780},
+    // The Items calc evaluator: its bank's data tables (the getter's call), the calc below the code's size (`cmp rbx,
+    // [rax+disp32]`), then the evaluation's record. Its twin (the same prologue, another table's code) sets a byte there.
+    {kItemCalc, "Items row calc evaluator",
+     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 81 EC B0 00 00 00 41 8B D9 4D 8B F0 48 8B FA 44 0F "
+     "B6 F9 E8 ?? ?? ?? ?? 48 8B E8 8B F3 48 3B 98 ?? ?? 00 00 72 07 33 C0 E9 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 4C 89 B4 "
+     "24 A8 00 00 00",
+     0, 0x3B4880},
+    // The server's unit by type and id (394 callers): a null game asserted, the tiles' one list (type 5) at the game's
+    // +disp32, any other type's bucket from the getter by type (game rdx, id r8d), then the bucket walked: the id at
+    // +8, the next at +disp32. The whole routine.
+    {kServerUnit, "server: a unit by type and id",
+     "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 20 41 8B D8 8B F2 48 8B F9 48 85 C9 75 13 88 4C 24 38 48 8D 4C 24 38 E8 "
+     "?? ?? ?? ?? 84 C0 74 01 CC 83 FE 05 75 09 48 8D 87 ?? ?? ?? ?? EB 0D 44 8B C3 48 8B D7 8B CE E8 ?? ?? ?? ?? 48 85 "
+     "C0 74 19 48 8B 00 48 85 C0 74 11 39 58 08 74 0E 48 8B 80 ?? ?? ?? ?? 48 85 C0 75 EF",
+     0, 0x48FE80},
+    // The monster's record as the server lets its room go: the game in r13 and the monster in rbx, the room (0x34B440)
+    // in r12; both asserted non-null, then the bank's data tables (game +0x106).
+    {kMonsterSave, "server: a monster's record as its room is let go",
+     "40 55 53 41 54 41 55 48 8D AC 24 58 FF FF FF 48 81 EC A8 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 80 00 00 "
+     "00 4C 8B E9 48 8B DA 48 8B CA E8 ?? ?? ?? ?? 4C 8B E0 48 85 DB 0F 84 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? 41 0F "
+     "B6 8D 06 01 00 00",
+     0, 0x505090},
 };
 
 Result g_results[kCount];
@@ -717,6 +757,8 @@ uintptr_t g_mod_makers = 0;
 uintptr_t g_client_mods = 0;
 NameFacts g_names;
 SpriteFacts g_sprite;
+PotionFacts g_potion;
+ServerUnitFacts g_server_units;
 
 // The bytes of an instruction's RIP-relative operand, as an absolute address.
 uintptr_t rip_operand(uintptr_t insn, int disp_at, int len) {
@@ -858,6 +900,8 @@ int monster_mods_at() { return g_mods_at; }
 uintptr_t monster_mod_makers() { return g_mod_makers; }
 uintptr_t client_mod_handlers() { return g_client_mods; }
 const NameFacts& name_facts() { return g_names; }
+const PotionFacts& potion_facts() { return g_potion; }
+const ServerUnitFacts& server_unit_facts() { return g_server_units; }
 uintptr_t call_target(Id id) { return call_at(address(id)); }
 
 size_t entry_bytes(Id id, uint8_t* out, size_t capacity) {
@@ -875,6 +919,37 @@ size_t entry_bytes(Id id, uint8_t* out, size_t capacity) {
     if (out[i] != static_cast<uint8_t>(p.bytes[k])) return 0;
   }
   return n;
+}
+
+void describe_entry(Id id, char* out, size_t size) {
+  if (!out || !size) return;
+  std::snprintf(out, size, "unreadable");
+  const uintptr_t at = address(id);
+  if (!at) return;
+  const Spec& s = kSpecs[id];
+  const mem::Pattern p = mem::parse_pattern(s.pattern);
+  const size_t n = p.bytes.size() + static_cast<size_t>(s.offset);
+  std::vector<uint8_t> now(n);
+  if (n < kHookJump || !mem::copy_from(now.data(), at, n)) return;
+  if (now[0] == 0xE9) {
+    int32_t rel = 0;
+    std::memcpy(&rel, &now[1], sizeof(rel));
+    const uintptr_t to = at + kHookJump + static_cast<intptr_t>(rel);
+    if (!mem::module_range(g_base).contains(to)) {
+      char where[96] = {};
+      describe_hook(to, where, sizeof(where));
+      std::snprintf(out, size, "a jump to %s", where);
+      return;
+    }
+  }
+  for (size_t k = 0; k < p.bytes.size(); ++k) {
+    const size_t i = static_cast<size_t>(s.offset) + k;
+    if (p.bytes[k] < 0 || now[i] == static_cast<uint8_t>(p.bytes[k])) continue;
+    std::snprintf(out, size, "its bytes differ from +0x%zX on: %02X where %02X was", i, now[i],
+                  static_cast<unsigned>(p.bytes[k]));
+    return;
+  }
+  std::snprintf(out, size, "the signature's bytes, as when the image was read");
 }
 
 bool image_ready(uintptr_t exe_base) {
@@ -2671,6 +2746,116 @@ void derive() {
                why);
     }
   }
+  // Auto potions. The Items calc evaluator asks its bank's data tables first (the getter, whose `lea rcx, [rip+x]`
+  // names the array of a pointer per bank, 16 bytes apart), holds the calc to the code's size (`cmp rbx,
+  // [rax+disp32]`) and takes the code's place ({code, size}: `lea rdi, [rbp+disp32]` and the size 8 bytes on). The
+  // regeneration's signature holds its read of the game's frame counter (`mov r9d, [rcx+disp32]`, +0x15).
+  g_potion = PotionFacts{};
+  {
+    PotionFacts& f = g_potion;
+    const uintptr_t calc = address(kItemCalc);
+    const uintptr_t getter = calc ? call_at(calc + 0x28) : 0;
+    const uintptr_t tables_lea =
+        getter ? find_in(getter, 0x40, "48 8B 44 24 38 48 8D 0D ?? ?? ?? ?? 48 03 C0 48 8B 04 C1") : 0;
+    const uintptr_t code_lea = calc ? find_in(calc, 0xE0, "48 8D BD ?? ?? 00 00 48 89 74 24 40 48 3B 77 08 72") : 0;
+    const uintptr_t regen = address(kPlayerStatRegen);
+    int32_t size_at = 0, code_at = 0, frame_at = 0;
+    if (tables_lea && code_lea && regen && mem::read_safe(calc + 0x35, &size_at) &&
+        mem::read_safe(code_lea + 3, &code_at) && mem::read_safe(regen + 0x18, &frame_at) && code_at > 0 &&
+        size_at == code_at + 8 && frame_at > 0 && frame_at < 0x10000) {
+      f.tables = rip_operand(tables_lea + 5, 3, 7);
+      f.calc_code_at = code_at;
+      f.frame_at = frame_at;
+      f.known = f.tables != 0 && address(kUseItemRequest) && address(kBeltItem);
+    }
+    if (!f.known)
+      log_warn("sites: auto potions: %s", !address(kUseItemRequest) ? "the server's use-item request handler is not found"
+                                          : !address(kBeltItem)      ? "the belt slot getter is not found"
+                                          : !calc                    ? "the Items calc evaluator is not found"
+                                                                     : "the calc code or the frame counter is not where "
+                                                                       "expected");
+  }
+  // The map's marks checked against what the game has. The server's lookup by type and id takes a type's bucket from
+  // a getter (game rdx, id r8d): `test ecx, ecx` (players), three `sub ecx, 1` (monsters, objects, missiles) and `cmp
+  // ecx, 1` (items), each `je` to a block `and eax, 7Fh; add rax, imm32; lea rax, [rdx+rax*8]`: the type's 128 buckets
+  // at the game's imm32 * 8; the lookup then walks the bucket by the next at its +0x5F's disp32. A monster's record as
+  // its room is let go: its id from the unit's +8 (`mov eax, [rbx+8]` ... `mov [rdi+disp8], eax`), and at the end the
+  // room's records (0x505000 -> 0x504EE0: the game's +disp32 {a list per act, the count +disp8}, the rooms walked by
+  // their next +disp8) whose monsters (`mov rcx, [rax+disp8]`) become the record's next (`mov [rdi+disp32], rcx`) and
+  // the record their first (`mov [rax+disp8], rdi`, the same disp8).
+  g_server_units = ServerUnitFacts{};
+  {
+    ServerUnitFacts& f = g_server_units;
+    const uintptr_t lookup = address(kServerUnit);
+    const uintptr_t getter = lookup ? call_at(lookup + 0x45) : 0;
+    const bool by_type = getter && find_in(getter, 0x20,
+                                           "85 C9 74 ?? 83 E9 01 74 ?? 83 E9 01 74 ?? 83 E9 01 74 ?? 83 F9 01 74 ?? 33 "
+                                           "C0 C3") == getter;
+    const auto buckets_at = [](uintptr_t block) -> int {
+      int32_t slots = 0;
+      return block && find_in(block, 0x11, "41 8B C0 83 E0 7F 48 05 ?? ?? ?? ?? 48 8D 04 C2 C3") == block &&
+                     mem::read_safe(block + 8, &slots) && slots > 0 && slots < 0x10000
+                 ? slots * 8
+                 : 0;
+    };
+    const int monsters = by_type ? buckets_at(short_jump_at(getter + 7)) : 0;
+    const int items = by_type ? buckets_at(short_jump_at(getter + 0x16)) : 0;
+    int32_t next = 0;
+    if (monsters && items && monsters != items && mem::read_safe(lookup + 0x5F, &next) && next > 0 && next < 0x400) {
+      f.monsters_at = monsters;
+      f.items_at = items;
+      f.next_at = next;
+      f.units = true;
+    }
+    const uintptr_t save = address(kMonsterSave);
+    const uintptr_t link = save ? find_in(save, 0x600,
+                                          "E8 ?? ?? ?? ?? 4C 8B BC 24 ?? ?? ?? ?? 48 8B B4 24 ?? ?? ?? ?? 4C 8B B4 24 ?? "
+                                          "?? ?? ?? 48 8B 48 ?? 48 89 8F ?? ?? ?? ?? 48 89 78 ??")
+                                : 0;
+    const uintptr_t id_write = save ? find_in(save, 0x600, "8B 43 08 48 8D 57 ?? 89 47 ??") : 0;
+    // A monster saved in mode 12 (dead) or 0 (dying) gets a flag of its record (`or dword [rdi+disp8], imm8`): the room's
+    // fill makes it again as a corpse.
+    const uintptr_t dead_mark = save ? find_in(save, 0x600, "8B 43 0C 83 F8 0C 74 04 85 C0 75 04 83 4F ?? ??") : 0;
+    const uintptr_t room_of = link ? call_at(link) : 0;
+    const uintptr_t find_at = room_of ? find_in(room_of, 0x80, "0F B6 D0 89 7C 24 20 E8") : 0;
+    const uintptr_t rooms = find_at ? call_at(find_at + 7) : 0;
+    const uintptr_t lists = rooms ? find_in(rooms, 0x40,
+                                            "4C 8D A1 ?? ?? ?? ?? 4D 89 6B 08 45 8B F9 41 8B F8 41 8B F6 4D 3B 6C 24 ??")
+                                  : 0;
+    const uintptr_t walk = rooms ? find_in(rooms, 0x100,
+                                           "8B 03 3B F8 75 08 44 3B 7B 04 74 12 3B F8 7F 13 48 8B EB 48 8B 5B ?? 48 85 "
+                                           "DB 75 E4")
+                                 : 0;
+    int32_t records_at = 0, record_next = 0;
+    const int first = link ? byte_at(link + 32) : -1;
+    const int first_again = link ? byte_at(link + 43) : -1;
+    const int count_at = lists ? byte_at(lists + 24) : -1;
+    const int room_next = walk ? byte_at(walk + 22) : -1;
+    const int id_at = id_write ? byte_at(id_write + 9) : -1;
+    const int flags_at = dead_mark ? byte_at(dead_mark + 14) : -1;
+    const int dead = dead_mark ? byte_at(dead_mark + 15) : -1;
+    if (lists && walk && id_write && dead_mark && mem::read_safe(link + 36, &record_next) &&
+        mem::read_safe(lists + 3, &records_at) && first > 0 && first == first_again && count_at > 0 && room_next > 0 &&
+        id_at > 0 && flags_at > 0 && flags_at != id_at && dead > 0 && record_next > 0 && record_next < 0x1000 &&
+        records_at > 0 && records_at < 0x100000) {
+      f.records_at = records_at;
+      f.records_count_at = count_at;
+      f.room_next_at = room_next;
+      f.room_monsters_at = first;
+      f.record_id_at = id_at;
+      f.record_next_at = record_next;
+      f.record_flags_at = flags_at;
+      f.record_dead = static_cast<uint32_t>(dead);
+      f.saved = true;
+    }
+    if (!f.units || !f.saved)
+      log_warn("sites: the map's marks: %s - a mark whose monster is gone stays until it is seen dead or its room is "
+               "read again",
+               !lookup ? "the server's unit lookup is not found"
+               : !f.units ? "the game's unit lists are not where the lookup reads them"
+               : !save    ? "the monsters' records as their rooms are let go are not found"
+                          : "the records of the rooms let go are not where expected");
+  }
   static const char* const kNames[dCount] = {"client unit table",       "server unit table",
                                              "server GetUnitByIdAndType", "client GetUnitByIdAndType",
                                              "players take no damage",  "monsters take no damage",
@@ -2813,6 +2998,15 @@ void derive() {
        n.herald_default, n.super_default, n.champion_format, n.champion_types,
        n.champion_types ? n.champion_mod[n.champion_types - 1] : 0, n.unique_format1, n.unique_format2, n.seed_hi,
        n.coin_below, n.coin_mod, rva_of(n.tables), n.lists_at, n.list_stride, n.fixed_mod);
+  logf("sites: %-28s %sthe data tables 0x%llX, a bank's calc code at +0x%X, the game's frame at +0x%X", "auto potions",
+       g_potion.known ? "" : "not derived ", rva_of(g_potion.tables), g_potion.calc_code_at, g_potion.frame_at);
+  const ServerUnitFacts& su = g_server_units;
+  logf("sites: %-28s %sa game's monsters at +0x%X, its items at +0x%X (128 buckets, a unit's next +0x%X); %sthe rooms "
+       "let go: the game's +0x%X (a list per act, their count +0x%X), a room's next +0x%X, its monsters +0x%X (a "
+       "record's id +0x%X, its next +0x%X, saved dead: 0x%X at +0x%X)",
+       "map marks checked", su.units ? "" : "not derived ", su.monsters_at, su.items_at, su.next_at,
+       su.saved ? "" : "not derived ", su.records_at, su.records_count_at, su.room_next_at, su.room_monsters_at,
+       su.record_id_at, su.record_next_at, su.record_dead, su.record_flags_at);
 }
 
 size_t dump_image(uintptr_t exe_base, const wchar_t* path) {

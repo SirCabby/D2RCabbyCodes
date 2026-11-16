@@ -214,6 +214,10 @@ std::unordered_map<uint32_t, Plain> g_plain;  // under g_cs: the enemies that ar
 volatile LONG g_plain_full_warned = 0;
 volatile LONG g_pending_waiting = 0, g_ahead_stat = 0, g_names_off_stat = 0, g_ahead_logged = 0, g_names_off_logged = 0;
 volatile LONG g_found_waiting = 0, g_rolled_stat = 0, g_found_full_warned = 0;
+volatile LONG g_gone_stat = 0, g_gone_logged = 0;
+constexpr int kGoneLogs = 4;
+constexpr size_t kMaxGameMonsters = 16384;  // the game's live monsters looked at, at the most
+constexpr size_t kMaxSavedMonsters = 65536;  // ... and the ones it keeps of the rooms it let go
 uint64_t g_found_tried = 0;  // the UI thread's
 volatile LONG g_exits_ok = 0, g_exit_areas = 0, g_warp_stat = 0, g_border_stat = 0;
 volatile LONG g_map_warned = 0, g_exits_full_warned = 0;
@@ -918,10 +922,25 @@ bool label_here(uint64_t point, const char* name, float scale) {
 }
 
 // An enemy's marker: the plugin's red dot (a named enemy's ringed in orange), or in legacy graphics, and while the dots
-// are not loaded, the automap's red cross.
-void enemy_marker(const void* view, uint64_t point, float scale, bool is_named) {
-  if (maploot::enemy_dot(view, point, is_named)) return;
-  game::map_marker(point, kMarkerEnemy, scale);
+// are not loaded, the automap's red cross; at the size the panel sets for its kind. Returns how many of the screen's
+// pixels higher than the game puts a name over its marker the enemy's name is to go: what the marker grew above its
+// own size, so that a large one does not cover the name.
+int32_t enemy_marker(const void* view, uint64_t point, float scale, bool is_named) {
+  const float factor = cheats::map_icon_scale(is_named ? cheats::MapIcon::kNamed : cheats::MapIcon::kEnemy);
+  float reach = 0.0f;
+  if (!maploot::enemy_dot(view, point, is_named, factor, &reach)) {
+    game::map_marker(point, kMarkerEnemy, scale * factor);
+    int32_t w = 0, h = 0;
+    if (game::map_cross_sprite(&w, &h)) reach = static_cast<float>(h / 2) * scale;
+  }
+  return factor > 1.0f ? static_cast<int32_t>((factor - 1.0f) * reach + 0.5f) : 0;
+}
+
+// An automap point (x | y << 32, the screen's pixels) moved up by `lift`.
+uint64_t raised(uint64_t point, int32_t lift) {
+  if (lift <= 0) return point;
+  const int32_t y = static_cast<int32_t>(point >> 32) - lift;
+  return (static_cast<uint64_t>(static_cast<uint32_t>(y)) << 32) | static_cast<uint32_t>(point);
 }
 
 // An enemy that is not named, drawn by the automap ("All enemies"): its dot, kept where it was last drawn; seen dead, it
@@ -996,9 +1015,9 @@ void monster_drawn(Unit* u, const void* view) {
   uint64_t point = 0;
   if (!game::map_point(view, px, py, &point)) return;
   const float scale = game::map_scale(view);
-  enemy_marker(view, point, scale, true);
+  const int32_t lift = enemy_marker(view, point, scale, true);
   if (cheats::enemy_names() && label_here(point, name, scale))
-    game::map_name(name, point, scale, is_champion ? kChampionColor : game::map_name_color());
+    game::map_name(name, raised(point, lift), scale, is_champion ? kChampionColor : game::map_name_color());
   counted(u, cls, kind, name);
 }
 
@@ -1117,9 +1136,9 @@ void marks_drawn(const void* view, bool enemies, int exits_of) {
     uint64_t point = 0;
     // Its monster drawn in this draw or the one before (the units come before the player, or after it).
     if (m.layer != layer || g_draw - m.seen <= 2 || !game::map_point(view, m.px, m.py, &point)) continue;
-    enemy_marker(view, point, scale, true);
+    const int32_t lift = enemy_marker(view, point, scale, true);
     if (names && label_here(point, m.name, scale))
-      game::map_name(m.name, point, scale, m.champion ? kChampionColor : color);
+      game::map_name(m.name, raised(point, lift), scale, m.champion ? kChampionColor : color);
   }
   if (enemies && all) {
     for (const auto& [id, m] : g_plain) {
@@ -1400,6 +1419,91 @@ int monsters_found(uint8_t bank, int level, Unit* const* monsters, size_t count,
   return named_count;
 }
 
+void check(void* game) {
+  if (!game || !g_cs_ready || !g_enemies_ok || !cheats::enabled(cheats::kMapEnemies) || !game::has_game_units() ||
+      !game::has_saved_monsters())
+    return;
+  // Anything to look at (a monster's mark, or a read waiting for the automap's next draw)?
+  EnterCriticalSection(&g_cs);
+  bool any = !g_plain.empty();
+  for (int i = 0; i < g_mark_count && !any; ++i) any = g_marks[i].unit != 0;
+  for (size_t k = 0; k < g_pending.size() && !any; ++k) any = !g_pending[k].marks.empty() || !g_pending[k].plain.empty();
+  LeaveCriticalSection(&g_cs);
+  if (!any) return;
+  perf::Timer timer(perf::kMapCheck);
+  // What the game has: its live monsters, and those it keeps of the rooms it let go; and of each the dead ones (a corpse
+  // stays a while, and a room let go keeps its corpses). The server thread only: the game changes both here.
+  static std::vector<Unit*> units;
+  static std::vector<game::SavedMonster> saved_list;
+  static std::vector<uint32_t> has, dead;
+  units.resize(kMaxGameMonsters);
+  units.resize(game::game_units(game, game::kMonster, units.data(), units.size()));
+  saved_list.resize(kMaxSavedMonsters);
+  saved_list.resize(game::saved_monsters(game, saved_list.data(), saved_list.size()));
+  has.clear();
+  dead.clear();
+  for (Unit* u : units) (game::unit_is_dead(u) ? dead : has).push_back(game::unit_id(u));
+  const size_t live = has.size();
+  for (const game::SavedMonster& s : saved_list) (s.dead ? dead : has).push_back(s.id);
+  const size_t saved = has.size() - live;
+  std::sort(has.begin(), has.end());
+  std::sort(dead.begin(), dead.end());
+  const auto has_it = [](uint32_t id) { return std::binary_search(has.begin(), has.end(), id); };
+  const auto died = [](uint32_t id) { return std::binary_search(dead.begin(), dead.end(), id); };
+  unsigned named = 0, plain = 0, corpses = 0;
+  char first[kNameLen] = {};
+  int first_level = 0;
+  EnterCriticalSection(&g_cs);
+  for (int i = 0; i < g_mark_count; ++i) {
+    const Mark& m = g_marks[i];
+    if (!mark_gone(m.unit, g_draw - m.seen <= 2, m.unit && has_it(m.unit))) continue;
+    if (!named++) {
+      std::snprintf(first, sizeof(first), "%s", m.name);
+      first_level = m.level;
+    }
+    // Dead out of the automap's sight: as when it is seen dead (forget_dead), a layout's spot of its name does not come
+    // back in this game. One the game no longer has at all (a mod took it away) may come back with its area.
+    if (died(m.unit)) {
+      ++corpses;
+      if (g_dead_ids.size() < kMaxDeadIds) g_dead_ids.insert(m.unit);
+      if (m.layout && m.name[0] && !dead_here(m.level, m.name) && g_dead_count < kMaxDead) {
+        Dead& d = g_dead[g_dead_count++];
+        d.level = m.level;
+        std::snprintf(d.name, sizeof(d.name), "%s", m.name);
+      }
+    }
+    g_marks[i--] = g_marks[--g_mark_count];
+  }
+  for (auto it = g_plain.begin(); it != g_plain.end();) {
+    const bool drop = mark_gone(it->first, g_draw - it->second.seen <= 2, has_it(it->first));
+    if (drop && died(it->first)) {
+      ++corpses;
+      if (g_dead_ids.size() < kMaxDeadIds) g_dead_ids.insert(it->first);
+    }
+    plain += drop ? 1 : 0;
+    it = drop ? g_plain.erase(it) : std::next(it);
+  }
+  // A read made before the monster went would bring its mark back at the automap's next draw.
+  for (Pending& p : g_pending) {
+    p.marks.erase(std::remove_if(p.marks.begin(), p.marks.end(),
+                                 [&has_it](const ServerMark& m) { return mark_gone(m.unit, false, has_it(m.unit)); }),
+                  p.marks.end());
+    p.plain.erase(std::remove_if(p.plain.begin(), p.plain.end(),
+                                 [&has_it](const PlainMark& m) { return mark_gone(m.unit, false, has_it(m.unit)); }),
+                  p.plain.end());
+  }
+  LeaveCriticalSection(&g_cs);
+  if (!named && !plain) return;
+  InterlockedExchangeAdd(&g_gone_stat, static_cast<LONG>(named + plain));
+  if (log_first(&g_gone_logged, kGoneLogs)) {
+    char what[kNameLen + 48] = {};
+    if (named) std::snprintf(what, sizeof(what), " - the first \"%s\" (level %d)", first[0] ? first : "?", first_level);
+    logf("enemies: %u named and %u other enemies' marks let go - %u died out of the automap's sight, %u are gone from "
+         "the game (it has %zu live and keeps %zu with the rooms it let go)%s",
+         named, plain, corpses, named + plain - corpses, live, saved, what);
+  }
+}
+
 void game_left() {
   if (g_cs_ready) {
     EnterCriticalSection(&g_cs);
@@ -1416,7 +1520,7 @@ void game_left() {
     LeaveCriticalSection(&g_cs);
   }
   for (volatile LONG* v : {&g_areas, &g_icons, &g_waypoints, &g_spot_stat, &g_drawn_stat, &g_dead_stat, &g_exit_areas,
-                           &g_warp_stat, &g_border_stat, &g_rolled_stat, &g_ahead_stat, &g_names_off_stat})
+                           &g_warp_stat, &g_border_stat, &g_rolled_stat, &g_ahead_stat, &g_names_off_stat, &g_gone_stat})
     InterlockedExchange(v, 0);
 }
 
@@ -1434,6 +1538,7 @@ Stats stats() {
   s.rolled = static_cast<unsigned>(g_rolled_stat);
   s.ahead = static_cast<unsigned>(g_ahead_stat);
   s.names_off = static_cast<unsigned>(g_names_off_stat);
+  s.gone = static_cast<unsigned>(g_gone_stat);
   if (g_cs_ready) {
     EnterCriticalSection(&g_cs);
     for (int i = 0; i < g_mark_count; ++i) s.kept += g_marks[i].unit ? 1u : 0u;

@@ -71,6 +71,11 @@ enum Kind : int {
   kRememberShowItemsUnfiltered,  // ... and Show Items (Unfiltered)
   kHomeTown,            // "enabled" when a town is chosen: your town portals lead to that act's town, and you
                         // wake there after a death
+  kAutoHealing,         // a healing potion from your belt (or inventory) drunk as its trigger asks (potions.h)
+  kAutoMana,            // ... a mana potion
+  kAutoRejuv,           // a rejuvenation drunk against a hit that would kill you (as if just before it), and below
+                        // a line of life when one is set
+  kAutoMercPotions,     // your mercenary given a healing potion (else a rejuvenation) below a line of its life
   kLogging,             // the plugin's log is written (plugin.cpp tells the log when the switch changes)
                         // (from which kind of line on is a number of its own, log_level)
   kRespec,              // an action, not a switch: only its why_not is used
@@ -108,11 +113,42 @@ int enemy_tier();  // which enemies the map shows: 0 named enemies only, 1 all e
 void set_enemy_tier(int tier);
 bool enemy_names();  // the named enemies' names written on the map
 void set_enemy_names(bool on);
+// The plugin's icons on the map, each in percent of its own size (config::kMapIconMin .. kMapIconMax): the named
+// enemies' ringed dot, the other enemies' dot, the unique, set and rune items' icons.
+enum class MapIcon : int { kNamed = 0, kEnemy, kItem, kCount };
+int map_icon_size(MapIcon icon);
+void set_map_icon_size(MapIcon icon, int pct);
+float map_icon_scale(MapIcon icon);  // ... as a factor (1 at 100 %)
+// Auto potions: when a healing (and a mana) potion is drunk - 0 when it fits (the room left holds the whole potion),
+// 1 below a percent of the top, 2 below a number of points - and the two lines; the rejuvenations' line of life (0:
+// lethal hits only), the mercenary's, and whether potions in the inventory grid are drunk when the belt has none.
+int healing_when();
+void set_healing_when(int when);
+int healing_percent();  // 1 .. 99
+void set_healing_percent(int pct);
+int healing_points();   // 1 .. 99999
+void set_healing_points(int points);
+int mana_when();
+void set_mana_when(int when);
+int mana_percent();
+void set_mana_percent(int pct);
+int mana_points();
+void set_mana_points(int points);
+int rejuv_below_percent();  // 0 .. 99
+void set_rejuv_below_percent(int pct);
+int merc_potion_percent();  // 1 .. 99
+void set_merc_potion_percent(int pct);
+bool potions_from_inventory();
+void set_potions_from_inventory(bool on);
 
 // Why a cheat cannot work right now (a routine not found, a hook refused), or
 // null when it can. Set by hooks_game.cpp, shown by the panel.
 const char* why_not(Kind k);
 void set_why_not(Kind k, const char* reason);
+// What a cheat that can work does not do here (a hook of one of its parts refused: the rest works), or null when it
+// does all of it. Set by hooks_game.cpp, shown by the panel under the switch.
+const char* limit(Kind k);
+void set_limit(Kind k, const char* what);
 
 // What the panel shows (built on the server thread, handed over under a lock).
 struct Status {

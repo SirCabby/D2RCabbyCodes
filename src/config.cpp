@@ -112,6 +112,9 @@ std::string value_of(const Settings& s, const std::string& key) {
   if (key == "map_unique_items") return s.map_unique_items ? "true" : "false";
   if (key == "map_set_items") return s.map_set_items ? "true" : "false";
   if (key == "map_runes") return s.map_runes ? "true" : "false";
+  if (key == "map_named_icon_size") return std::to_string(s.map_named_icon_size);
+  if (key == "map_enemy_icon_size") return std::to_string(s.map_enemy_icon_size);
+  if (key == "map_item_icon_size") return std::to_string(s.map_item_icon_size);
   if (key == "item_level") return s.item_level ? "true" : "false";
   if (key == "monster_health_bars") return s.monster_health_bars ? "true" : "false";
   if (key == "boss_health_bar") return s.boss_health_bar ? "true" : "false";
@@ -151,6 +154,19 @@ std::string value_of(const Settings& s, const std::string& key) {
   if (key == "ignore_requirements") return s.ignore_requirements ? "true" : "false";
   if (key == "ignore_requirements_mercenary") return s.ignore_requirements_mercenary ? "true" : "false";
   if (key == "home_town") return std::to_string(s.home_town);
+  if (key == "auto_healing_potions") return s.auto_healing_potions ? "true" : "false";
+  if (key == "auto_healing_when") return std::string("\"") + potion_when_name(s.auto_healing_when) + "\"";
+  if (key == "auto_healing_below_percent") return std::to_string(s.auto_healing_below_percent);
+  if (key == "auto_healing_below_life") return std::to_string(s.auto_healing_below_life);
+  if (key == "auto_mana_potions") return s.auto_mana_potions ? "true" : "false";
+  if (key == "auto_mana_when") return std::string("\"") + potion_when_name(s.auto_mana_when) + "\"";
+  if (key == "auto_mana_below_percent") return std::to_string(s.auto_mana_below_percent);
+  if (key == "auto_mana_below_points") return std::to_string(s.auto_mana_below_points);
+  if (key == "auto_rejuvenation") return s.auto_rejuvenation ? "true" : "false";
+  if (key == "auto_rejuvenation_below_percent") return std::to_string(s.auto_rejuvenation_below_percent);
+  if (key == "auto_potions_mercenary") return s.auto_potions_mercenary ? "true" : "false";
+  if (key == "auto_potions_mercenary_below_percent") return std::to_string(s.auto_potions_mercenary_below_percent);
+  if (key == "auto_potions_from_inventory") return s.auto_potions_from_inventory ? "true" : "false";
   if (key == "remember_automap") return s.remember_automap ? "true" : "false";
   if (key == "remember_show_items") return s.remember_show_items ? "true" : "false";
   if (key == "remember_show_items_unfiltered") return s.remember_show_items_unfiltered ? "true" : "false";
@@ -169,7 +185,8 @@ const char* const kOrder[] = {"enabled", "god_mode", "infinite_mana", "infinite_
                               "move_speed_bonus", "exit_before_death", "exit_below_life_percent", "exit_method",
                               "terror_all_areas", "area_level_automap", "area_level_waypoints",
                               "reveal_map", "map_named_enemies", "map_enemy_tier", "map_enemy_names", "map_landmarks", "map_exit_names", "map_chests",
-                              "map_chest_tier", "map_unique_items", "map_set_items", "map_runes", "item_level",
+                              "map_chest_tier", "map_unique_items", "map_set_items", "map_runes",
+                              "map_named_icon_size", "map_enemy_icon_size", "map_item_icon_size", "item_level",
                               "monster_health_bars", "boss_health_bar",
                               "boss_bar_position", "loot_filter_only", "chronicle_only", "extra_drops",
                               "extra_drops_elites_only",
@@ -184,6 +201,11 @@ const char* const kOrder[] = {"enabled", "god_mode", "infinite_mana", "infinite_
                               "infinite_keys", "no_durability_loss", "infinite_gold", "infinite_imbue",
                               "infinite_sockets", "infinite_personalize", "infinite_cube_ingredients",
                               "ignore_requirements", "ignore_requirements_mercenary", "home_town",
+                              "auto_healing_potions", "auto_healing_when", "auto_healing_below_percent",
+                              "auto_healing_below_life", "auto_mana_potions", "auto_mana_when",
+                              "auto_mana_below_percent", "auto_mana_below_points", "auto_rejuvenation",
+                              "auto_rejuvenation_below_percent", "auto_potions_mercenary",
+                              "auto_potions_mercenary_below_percent", "auto_potions_from_inventory",
                               "remember_automap", "remember_show_items", "remember_show_items_unfiltered",
                               "automap_was_open", "show_items_was_on", "show_items_unfiltered_was_on", "show_on_pause",
                               "toggle_key", "logging", "log_level", "trace"};
@@ -300,6 +322,39 @@ bool set_from(Settings* s, const std::string& key, const std::string& raw) {
     s->home_town = static_cast<int>(n);
     return true;
   }
+  {
+    // The auto potions' numbers, and the map icons' sizes.
+    struct Number {
+      const char* key;
+      int Settings::*field;
+    };
+    static const Number kNumbers[] = {
+        {"map_named_icon_size", &Settings::map_named_icon_size},
+        {"map_enemy_icon_size", &Settings::map_enemy_icon_size},
+        {"map_item_icon_size", &Settings::map_item_icon_size},
+        {"auto_healing_below_percent", &Settings::auto_healing_below_percent},
+        {"auto_healing_below_life", &Settings::auto_healing_below_life},
+        {"auto_mana_below_percent", &Settings::auto_mana_below_percent},
+        {"auto_mana_below_points", &Settings::auto_mana_below_points},
+        {"auto_rejuvenation_below_percent", &Settings::auto_rejuvenation_below_percent},
+        {"auto_potions_mercenary_below_percent", &Settings::auto_potions_mercenary_below_percent},
+    };
+    for (const Number& n : kNumbers) {
+      if (key != n.key) continue;
+      char* end = nullptr;
+      const long value = std::strtol(v.c_str(), &end, 10);
+      if (end == v.c_str()) return false;
+      s->*n.field = static_cast<int>(value);
+      return true;
+    }
+  }
+  if (key == "auto_healing_potions") return parse_bool(v, &s->auto_healing_potions);
+  if (key == "auto_healing_when") return potion_when_from_name(unquote(v).c_str(), &s->auto_healing_when);
+  if (key == "auto_mana_potions") return parse_bool(v, &s->auto_mana_potions);
+  if (key == "auto_mana_when") return potion_when_from_name(unquote(v).c_str(), &s->auto_mana_when);
+  if (key == "auto_rejuvenation") return parse_bool(v, &s->auto_rejuvenation);
+  if (key == "auto_potions_mercenary") return parse_bool(v, &s->auto_potions_mercenary);
+  if (key == "auto_potions_from_inventory") return parse_bool(v, &s->auto_potions_from_inventory);
   if (key == "remember_automap") return parse_bool(v, &s->remember_automap);
   if (key == "remember_show_items") return parse_bool(v, &s->remember_show_items);
   if (key == "remember_show_items_unfiltered") return parse_bool(v, &s->remember_show_items_unfiltered);
@@ -441,6 +496,18 @@ void clamp(Settings* s) {
   if (!(s->damage_multiplier >= 1.0f)) s->damage_multiplier = 1.0f;
   if (s->damage_multiplier > 100.0f) s->damage_multiplier = 100.0f;
   if (s->toggle_key <= 0 || s->toggle_key >= 256) s->toggle_key = 0x76;
+  const auto within = [](int* v, int lo, int hi) { *v = *v < lo ? lo : *v > hi ? hi : *v; };
+  if (s->auto_healing_when < 0 || s->auto_healing_when > 2) s->auto_healing_when = 0;
+  if (s->auto_mana_when < 0 || s->auto_mana_when > 2) s->auto_mana_when = 0;
+  within(&s->auto_healing_below_percent, 1, 99);
+  within(&s->auto_healing_below_life, 1, 99999);
+  within(&s->auto_mana_below_percent, 1, 99);
+  within(&s->auto_mana_below_points, 1, 99999);
+  within(&s->auto_rejuvenation_below_percent, 0, 99);
+  within(&s->auto_potions_mercenary_below_percent, 1, 99);
+  within(&s->map_named_icon_size, kMapIconMin, kMapIconMax);
+  within(&s->map_enemy_icon_size, kMapIconMin, kMapIconMax);
+  within(&s->map_item_icon_size, kMapIconMin, kMapIconMax);
 }
 
 int key_from_name(const char* name) {
@@ -479,6 +546,17 @@ bool enemy_tier_from_name(const char* name, int* out) {
   if (!name || !*name) return false;
   if (_stricmp(name, "named") == 0 || std::strcmp(name, "0") == 0) *out = 0;
   else if (_stricmp(name, "all") == 0 || std::strcmp(name, "1") == 0) *out = 1;
+  else return false;
+  return true;
+}
+
+const char* potion_when_name(int when) { return when == 1 ? "percent" : when == 2 ? "points" : "fits"; }
+
+bool potion_when_from_name(const char* name, int* out) {
+  if (!name || !*name) return false;
+  if (_stricmp(name, "fits") == 0 || std::strcmp(name, "0") == 0) *out = 0;
+  else if (_stricmp(name, "percent") == 0 || std::strcmp(name, "1") == 0) *out = 1;
+  else if (_stricmp(name, "points") == 0 || _stricmp(name, "life") == 0 || std::strcmp(name, "2") == 0) *out = 2;
   else return false;
   return true;
 }

@@ -176,6 +176,16 @@ constexpr ItemKind item_kind(int32_t quality, bool rune) {
 }
 constexpr bool on_ground(uint32_t mode) { return mode == kItemOnGround || mode == kItemDropping; }
 
+// An item the pick-up took off the ground stays off the map while the client may still show it there (its packets that
+// take it off are read at the start of its next frame, and the automap's pass would hand it over as lying there until
+// then, its icon back for good): while the client has an item of that id on its ground, kPickedHoldMs at the most.
+constexpr uint64_t kPickedHoldMs = 2000;
+constexpr bool picked_held(bool client_has, uint32_t client_mode, uint64_t since_ms) {
+  return client_has && on_ground(client_mode) && since_ms <= kPickedHoldMs;
+}
+// A marked item the game has (live) and has off the ground was taken, by whatever routine took it.
+constexpr bool taken_off(bool game_has, uint32_t game_mode) { return game_has && !on_ground(game_mode); }
+
 // The game's text colors for them (_profilehd.json: FontColorGoldYellow, FontColorGreen, FontColorOrange): the cross's
 // tint in legacy graphics.
 struct Tint {
@@ -282,14 +292,20 @@ void item_made(const uint8_t* request, Unit* item);
 void picked_up(Unit* item);
 bool take_dropped();  // the server thread: whether something dropped since it last asked
 bool take_opened();   // the server thread: whether an object was opened (it dropped) since it last asked
+// The server thread, once a second (the tick): a marked item that the game has, and has off the ground (in an
+// inventory, the belt, the cube, on the cursor), was taken without the pick-up's notice reaching this plugin (the
+// notice not hooked, another plugin's pick-up): its icon goes as for a pick-up. An item the game does not have now (its
+// room let go, saved) is left as it is. Read only: the game's own lists.
+void check(void* game);
 
 // The UI thread (the loader's UI callback, once a frame): the plugin's icons loaded by the game's sprite loader, the
 // first time an item switch is on in HD graphics.
 void on_ui(uint64_t now_ms);
 // The automap's draw thread: an enemy's red dot (the plugin's icon, by the game's sprite draw) centred on an automap
-// point, a named enemy's ringed in orange; false when the icons are not loaded (legacy graphics), and the caller draws
-// its cross.
-bool enemy_dot(const void* view, uint64_t point, bool is_named);
+// point, a named enemy's ringed in orange, at `factor` times its own size (the panel's icon size); false when the icons
+// are not loaded (legacy graphics), and the caller draws its cross. *reach: how far above the point the dot reaches at
+// its own size, in the screen's pixels.
+bool enemy_dot(const void* view, uint64_t point, bool is_named, float factor, float* reach);
 // The game's window is closing (its WM_CLOSE, overlay.cpp's subclass): the icons let go now, as the game shuts its UI
 // down right after (an icon still held is an assertion box in d2rloader.log; GameLeft does not reach the UI first).
 void window_closing();
@@ -309,6 +325,7 @@ struct Stats {
   unsigned items = 0;         // items on the ground marked now
   unsigned items_seen = 0;    // ... marked in this game (each once)
   unsigned picked_up = 0;     // ... seen picked up
+  unsigned off_ground = 0;    // ... of them found off the ground by check() (no pick-up's notice came for them)
   unsigned reads = 0;         // the server's reads of an area's items
   bool icons_loaded = false;  // the plugin's icons were loaded by the game's sprite loader
   const char* icons_why = nullptr;  // ... and if not, why

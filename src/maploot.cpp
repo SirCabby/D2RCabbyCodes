@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -96,7 +97,9 @@ CRITICAL_SECTION g_cs;  // the pending reads
 bool g_cs_ready = false;
 std::vector<Pending> g_pending;  // under g_cs
 std::vector<uint32_t> g_picked;  // under g_cs: the items the pick-up routine has taken off the ground since
+std::vector<uint32_t> g_marked;  // under g_cs: the ids of the items marked now (the server thread's look, check())
 volatile LONG g_pending_waiting = 0;
+volatile LONG g_stat_off_ground = 0, g_off_ground_logged = 0;
 
 // The icon files registered, and the sprite objects the game loaded them into (the UI thread loads, the automap's draw
 // reads: the same thread in the game).
@@ -118,6 +121,14 @@ volatile LONG g_release = 0, g_release_logged = 0;
 std::unordered_map<uint64_t, ChestMark> g_chests;  // by place_key
 std::unordered_map<uint32_t, ItemMark> g_items;
 std::unordered_map<uint32_t, bool> g_items_counted;  // the items marked in this game (each counted once)
+// The items the pick-up took off the ground, while the client may still have them there: the server tells the client
+// in packets the client reads at the start of its frame, so for a frame or two after the pick-up's notice the automap's
+// pass can still hand such an item over as lying on the ground, and its icon would come back for good (seen in a
+// report of 2026-11-09: "sometimes picking up a unique or rune takes a little bit before the map updates"; it stayed
+// until the area's items were read again, at the next drop). By id: when the pick-up was taken (GetTickCount64). Let go
+// once the client has the item off the ground (or none of that id), or after kPickedHoldMs.
+std::unordered_map<uint32_t, uint64_t> g_just_picked;
+bool g_items_changed = false;  // the marks' ids are to be handed to the server thread's look (g_marked) again
 // The objects that open for loot and that the game throws away as it lets their room go, by the client's id: drawn only
 // while the automap's pass hands them over (maploot.h kept_when_let_go, fleeting_shown).
 struct Fleeting {
@@ -348,6 +359,7 @@ void note_item(uint32_t id, const ItemMark& m, const char* from) {
       log_warn("items: %zu items on the map at once - no more are kept", kMaxItemMarks);
     return;
   }
+  if (!g_items.count(id)) g_items_changed = true;
   g_items[id] = m;
   if (g_items_counted.emplace(id, true).second) {
     InterlockedIncrement(&g_stat_items_seen);
@@ -365,20 +377,8 @@ void take_pending() {
   picked.swap(g_picked);
   InterlockedExchange(&g_pending_waiting, 0);
   LeaveCriticalSection(&g_cs);
-  for (const uint32_t id : picked) {
-    const auto it = g_items.find(id);
-    if (it == g_items.end()) continue;
-    InterlockedIncrement(&g_stat_picked);
-    if (log_first(&g_pickup_logged, kLogFirst)) logf("items: an item (level %d) picked up - its icon goes", it->second.level);
-    // A mark of the same item read before its room was let go and built again (the server makes the item again with
-    // another id) stands on the same spot: it goes too.
-    const ItemMark gone = it->second;
-    g_items.erase(it);
-    for (auto other = g_items.begin(); other != g_items.end();)
-      other = other->second.level == gone.level && other->second.px == gone.px && other->second.py == gone.py
-                  ? g_items.erase(other)
-                  : std::next(other);
-  }
+  // The server's reads first, the pick-ups after them: a read made in a server frame before the pick-up (both waiting
+  // for this draw) still has the item on the ground, and the pick-up is the later word on it.
   for (const Pending& p : all) {
     const Tables* t = tables_of(p.bank);
     if (!t) continue;
@@ -431,9 +431,11 @@ void take_pending() {
         Unit* u = game::client_unit(it->first, game::kItem);
         still = u && on_ground(game::unit_mode(u));
       }
+      if (!still) g_items_changed = true;
       it = still ? std::next(it) : g_items.erase(it);
     }
     for (const ServerItem& s : p.ground) {
+      if (g_just_picked.count(s.id)) continue;
       ItemMark m;
       m.bank = p.bank;
       m.kind = s.kind;
@@ -442,6 +444,35 @@ void take_pending() {
       m.py = s.py;
       note_item(s.id, m, "read from the server's rooms of the area");
     }
+  }
+  const uint64_t now = GetTickCount64();
+  for (const uint32_t id : picked) {
+    // Held off the map while the client may still show it on the ground (g_just_picked), marked or not yet.
+    if (g_just_picked.size() < kMaxItemMarks) g_just_picked[id] = now;
+    const auto it = g_items.find(id);
+    if (it == g_items.end()) continue;
+    InterlockedIncrement(&g_stat_picked);
+    if (log_first(&g_pickup_logged, kLogFirst)) logf("items: an item (level %d) picked up - its icon goes", it->second.level);
+    // A mark of the same item read before its room was let go and built again (the server makes the item again with
+    // another id) stands on the same spot: it goes too.
+    const ItemMark gone = it->second;
+    g_items.erase(it);
+    g_items_changed = true;
+    for (auto other = g_items.begin(); other != g_items.end();)
+      other = other->second.level == gone.level && other->second.px == gone.px && other->second.py == gone.py
+                  ? g_items.erase(other)
+                  : std::next(other);
+  }
+}
+
+// Once a draw: the items held off the map since their pick-up (g_just_picked) let go once the client has them off the
+// ground, or has none of that id (it took the item off its ground and has not had it back yet), or after a while.
+void release_picked() {
+  if (g_just_picked.empty()) return;
+  const uint64_t now = GetTickCount64();
+  for (auto it = g_just_picked.begin(); it != g_just_picked.end();) {
+    Unit* u = game::client_unit(it->first, game::kItem);
+    it = picked_held(u != nullptr, u ? game::unit_mode(u) : 0, now - it->second) ? std::next(it) : g_just_picked.erase(it);
   }
 }
 
@@ -478,7 +509,8 @@ void seen(Unit* u, uint32_t type) {
            m.opened ? "open" : "closed");
     return;
   }
-  if (!on_ground(game::unit_mode(u))) return;
+  // Picked up a moment ago: the client's packets that take it off its ground may not have been read yet.
+  if (!on_ground(game::unit_mode(u)) || g_just_picked.count(id)) return;
   const ItemKind k = item_kind(game::item_quality(u), cls < t->items && t->rune[cls]);
   if (k == kItemNone || !item_on(k)) return;
   ItemMark m;
@@ -554,6 +586,8 @@ void draw_all(const void* view) {
   const bool icons = g_icons_loaded && game::hd_graphics();
   int32_t cross_w = 0, cross_h = 0;
   const void* crosses = icons ? nullptr : game::map_cross_sprite(&cross_w, &cross_h);
+  // The items' icons (or crosses) at the size the panel sets, still centred where the game would put a cross.
+  const float item_scale = mv.scale * cheats::map_icon_scale(cheats::MapIcon::kItem);
   for (const auto& [id, m] : g_items) {
     if (!item_on(static_cast<ItemKind>(m.kind)) || layer_of(m.bank, m.level, &layers) != layer) continue;
     uint64_t point = 0;
@@ -561,12 +595,12 @@ void draw_all(const void* view) {
       const int32_t px = static_cast<int32_t>(point), py = static_cast<int32_t>(point >> 32);
       if (icons) {
         const int icon = m.kind == kItemUnique ? mapicons::kUnique : m.kind == kItemSet ? mapicons::kSet : mapicons::kRune;
-        const CellPlace at = centred(px, py, mapicons::kSize, mapicons::kSize, mv.scale);
-        game::map_draw_sprite(g_icon[icon], 0, at.x, at.y, mv.scale, 1.0f, 1.0f, 1.0f);
+        const CellPlace at = centred(px, py, mapicons::kSize, mapicons::kSize, item_scale);
+        game::map_draw_sprite(g_icon[icon], 0, at.x, at.y, item_scale, 1.0f, 1.0f, 1.0f);
       } else if (crosses) {
         const Tint tint = item_tint(static_cast<ItemKind>(m.kind));
-        const CellPlace at = centred(px, py, cross_w, cross_h, mv.scale);
-        game::map_draw_sprite(crosses, kWhiteCross, at.x, at.y, mv.scale, tint.r, tint.g, tint.b);
+        const CellPlace at = centred(px, py, cross_w, cross_h, item_scale);
+        game::map_draw_sprite(crosses, kWhiteCross, at.x, at.y, item_scale, tint.r, tint.g, tint.b);
       }
       ++drawn;
     }
@@ -794,6 +828,38 @@ void picked_up(Unit* item) {
   InterlockedExchange(&g_pending_waiting, 1);
   LeaveCriticalSection(&g_cs);
 }
+void check(void* game) {
+  if (!game || !g_cs_ready || !any_items() || !game::has_game_units()) return;
+  static std::vector<uint32_t> ids, off;
+  EnterCriticalSection(&g_cs);
+  ids = g_marked;
+  LeaveCriticalSection(&g_cs);
+  if (ids.empty()) return;
+  perf::Timer timer(perf::kMapCheck);
+  off.clear();
+  for (const uint32_t id : ids) {
+    Unit* u = game::game_unit(game, game::kItem, id);
+    if (taken_off(u != nullptr, u ? game::unit_mode(u) : 0)) off.push_back(id);
+  }
+  if (off.empty()) return;
+  size_t added = 0;
+  EnterCriticalSection(&g_cs);
+  for (const uint32_t id : off) {
+    // Its pick-up's notice may be waiting for the automap's next draw already.
+    if (std::find(g_picked.begin(), g_picked.end(), id) != g_picked.end() || g_picked.size() >= kMaxItemMarks) continue;
+    g_picked.push_back(id);
+    ++added;
+  }
+  if (added) InterlockedExchange(&g_pending_waiting, 1);
+  LeaveCriticalSection(&g_cs);
+  if (!added) return;
+  InterlockedExchangeAdd(&g_stat_off_ground, static_cast<LONG>(added));
+  if (log_first(&g_off_ground_logged, kLogFirst))
+    logf("items: %zu marked item%s no longer on the ground, as the game's own units say (no pick-up's notice came) - "
+         "%s icon%s go%s",
+         added, added == 1 ? "" : "s", added == 1 ? "its" : "their", added == 1 ? "" : "s", added == 1 ? "es" : "");
+}
+
 bool take_dropped() { return g_dropped && InterlockedExchange(&g_dropped, 0); }
 bool take_opened() { return g_opened && InterlockedExchange(&g_opened, 0); }
 
@@ -808,13 +874,15 @@ void on_ui(uint64_t now) {
   load_icons(now);
 }
 
-bool enemy_dot(const void* view, uint64_t point, bool is_named) {
+bool enemy_dot(const void* view, uint64_t point, bool is_named, float factor, float* reach) {
   if (!g_icons_loaded || !game::hd_graphics()) return false;
-  const float scale = game::map_scale(view) * mapicons::kEnemyDotScale;
+  const float own = game::map_scale(view) * mapicons::kEnemyDotScale;
+  const float scale = own * factor;
   const CellPlace at = centred(static_cast<int32_t>(point), static_cast<int32_t>(point >> 32), mapicons::kSize,
                                mapicons::kSize, scale);
   game::map_draw_sprite(g_icon[is_named ? mapicons::kNamedEnemy : mapicons::kEnemy], 0, at.x, at.y, scale, 1.0f, 1.0f,
                         1.0f);
+  if (reach) *reach = (is_named ? mapicons::kRingRadius : mapicons::kDotRadius) * static_cast<float>(mapicons::kSize) * own;
   return true;
 }
 
@@ -836,12 +904,23 @@ void unit_drawn(Unit* unit, const void* view) {
     g_items_counted.clear();
     g_fleeting.clear();
     g_fleeting_places.clear();
+    g_just_picked.clear();
+    g_items_changed = true;
   }
   const uint32_t type = game::unit_type(unit);
   if ((type == game::kObject && chests) || (type == game::kItem && items)) {
     seen(unit, type);
   } else if (type == game::kPlayer && game::is_local_player(unit)) {
     if (g_pending_waiting) take_pending();
+    release_picked();
+    if (g_items_changed) {
+      // The ids marked now, for the server thread's look at what became of them (check()).
+      g_items_changed = false;
+      EnterCriticalSection(&g_cs);
+      g_marked.clear();
+      for (const auto& [id, m] : g_items) g_marked.push_back(id);
+      LeaveCriticalSection(&g_cs);
+    }
     draw_all(view);
     InterlockedExchange(&g_stat_chests, static_cast<LONG>(g_chests.size()));
     InterlockedExchange(&g_stat_items, static_cast<LONG>(g_items.size()));
@@ -858,11 +937,12 @@ void game_left() {
     EnterCriticalSection(&g_cs);
     g_pending.clear();
     g_picked.clear();
+    g_marked.clear();
     InterlockedExchange(&g_pending_waiting, 0);
     LeaveCriticalSection(&g_cs);
   }
   for (volatile LONG* v : {&g_stat_items_seen, &g_stat_picked, &g_stat_reads, &g_stat_chests, &g_stat_open, &g_stat_items,
-                           &g_stat_gone, &g_stat_fleeting, &g_stat_fleeting_near})
+                           &g_stat_gone, &g_stat_fleeting, &g_stat_fleeting_near, &g_stat_off_ground})
     InterlockedExchange(v, 0);
 }
 
@@ -876,6 +956,7 @@ Stats stats() {
   s.items = static_cast<unsigned>(g_stat_items);
   s.items_seen = static_cast<unsigned>(g_stat_items_seen);
   s.picked_up = static_cast<unsigned>(g_stat_picked);
+  s.off_ground = static_cast<unsigned>(g_stat_off_ground);
   s.reads = static_cast<unsigned>(g_stat_reads);
   s.icons_loaded = g_icons_loaded != 0;
   s.icons_why = g_icons_why;

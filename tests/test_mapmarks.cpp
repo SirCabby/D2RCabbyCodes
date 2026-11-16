@@ -117,6 +117,9 @@ int main() {
   CHECK(in_rooms(rooms, (50 - 100) * 16, (50 + 100) * 8) && in_rooms(rooms, (129 - 139) * 16, (129 + 139) * 8));
   CHECK(!in_rooms(rooms, (49 - 100) * 16, (49 + 100) * 8) && !in_rooms(rooms, (130 - 120) * 16, (130 + 120) * 8));
   CHECK(!in_rooms(rooms, (60 - 140) * 16, (60 + 140) * 8) && !in_rooms({}, 0, 0));
+  // A mark goes when the game has its monster no more: not while the automap draws it, not a layout's spawn spot.
+  CHECK(mark_gone(42, false, false));
+  CHECK(!mark_gone(42, false, true) && !mark_gone(42, true, false) && !mark_gone(0, false, false));
   // A boss by its row: the boss flag without Rarity, not an NPC.
   CHECK(boss_row(kMonBoss, 0));
   CHECK(!boss_row(kMonBoss, 1));

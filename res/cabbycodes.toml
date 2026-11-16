@@ -124,6 +124,39 @@ exit_below_life_percent = 0
 # process at once; progress since the last save is lost).
 exit_method = "save_and_exit"
 
+# Potions drunk for you as they are needed, from your belt, the way its belt
+# keys drink them. When: "fits" - as soon as the life (mana) you are missing
+# holds a whole potion (the game throws away what is left of a potion once
+# life or mana is full, so none of it is lost); "percent" or "points" - as
+# soon as life (mana) falls below that line. A second potion while one runs
+# heals no faster in this game (it is added to the end), so none is drunk
+# until the one running is over. The biggest potion that fits
+# is drunk; when none fits, the smallest. Nothing is drunk in town, while
+# dead, or while an item is on the cursor.
+auto_healing_potions = false
+auto_healing_when = "fits"
+auto_healing_below_percent = 50
+auto_healing_below_life = 200
+auto_mana_potions = false
+auto_mana_when = "fits"
+auto_mana_below_percent = 30
+auto_mana_below_points = 50
+# A hit that would kill you is met with a rejuvenation from your belt, as if
+# you had drunk it just before the hit: you live when the life it brings is
+# enough (the smallest one that is enough is drunk; none when none is, and the
+# hit kills as always, or exit_before_death leaves). Also below this percent
+# of life (0 = lethal hits only).
+auto_rejuvenation = false
+auto_rejuvenation_below_percent = 0
+# Your mercenary is given a healing potion from your belt (with none, a
+# rejuvenation) when its life, counting what a running potion still has to
+# give, falls below this percent.
+auto_potions_mercenary = false
+auto_potions_mercenary_below_percent = 50
+# When the belt has none of the kind wanted, potions in the inventory grid
+# (not the stash or the cube) are drunk too.
+auto_potions_from_inventory = true
+
 # Every act terrorized in every game, as if each act's Worldstone Shard had
 # been used, and the Moo Moo Farm too: every area a terror zone can take, for
 # the whole game (the half-hour rotation does not end it). New areas you enter
@@ -175,6 +208,13 @@ map_chest_tier = "chests"
 map_unique_items = false
 map_set_items = false
 map_runes = false
+# The size of those icons on the automap and the mini map, in percent of their
+# own (25 to 300): the named enemies' dot ringed in orange (bosses, uniques,
+# champions), the other enemies' dot, and the unique, set and rune items'
+# icons.
+map_named_icon_size = 100
+map_enemy_icon_size = 100
+map_item_icon_size = 100
 
 # An item's level after its name, as in "Grand Charm (91)": weapons, armor,
 # rings, amulets, charms and jewels (not quest items or throwing potions).
