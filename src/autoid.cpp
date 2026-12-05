@@ -13,7 +13,6 @@ namespace {
 constexpr uint32_t kCubePage = 3;  // an item's page in the Horadric Cube (0 the inventory grid)
 
 const char* g_why = "the pick-up and identify routines are not read yet";
-uintptr_t g_pickup_notice = 0;  // where the pick-up routine's notice of the item's new place returns to
 uint32_t g_identified = 0;      // the item flag the identify routine tests and sets
 volatile LONG g_count = 0;
 volatile LONG g_cursor = 0;
@@ -48,7 +47,6 @@ void identify(void* game, Unit* player, Unit* item, uint32_t mode, uint32_t page
 
 const char* bind() {
   const sites::IdentifyFacts& f = sites::identify_facts();
-  g_pickup_notice = f.known ? f.pickup_notice : 0;
   g_identified = f.known ? f.identified : 0;
   g_why = !f.known                 ? "the pick-up and identify routines not found"
           : !game::has_identify() ? "the game's identify routine not found"
@@ -56,24 +54,24 @@ const char* bind() {
   if (g_why)
     logf("identify on pickup: %s - items picked up stay as the game has them", g_why);
   else
-    logf("identify on pickup: bound (the pick-up's notice returns to 0x%llX; identified is item flag 0x%X)",
-         static_cast<unsigned long long>(g_pickup_notice - sites::exe_base()), g_identified);
+    logf("identify on pickup: bound (the pick-up's call of the item notice at 0x%llX; identified is item flag 0x%X)",
+         static_cast<unsigned long long>(f.pickup_call - sites::exe_base()), g_identified);
   return g_why;
 }
 
-void notice(NoticeFn original, void* game, Unit* player, Unit* item, uint32_t flags, uint32_t command, int32_t mode,
-            uint32_t page, uint32_t body, uint32_t position, uintptr_t from) {
-  if (!original) return;
+void notice(NoticeFn routine, void* game, Unit* player, Unit* item, uint32_t flags, uint32_t command, int32_t mode,
+            uint32_t page, uint32_t body, uint32_t position) {
+  if (!routine) return;
   When w = When::kNever;
   uint32_t at = 0;
-  if (from == g_pickup_notice && g_pickup_notice && !g_why && game && cheats::enabled(cheats::kAutoIdentify) &&
+  if (!g_why && game && cheats::enabled(cheats::kAutoIdentify) &&
       !cheats::why_not(cheats::kAutoIdentify) && game::is_local_player(player) &&
       game::unit_type(item) == game::kItem) {
     at = game::unit_mode(item);
     w = when(game::item_flags(item), g_identified, at);
   }
   if (w == When::kBefore) identify(game, player, item, at, page);
-  original(game, player, item, flags, command, mode, page, body, position);
+  routine(game, player, item, flags, command, mode, page, body, position);
   if (w == When::kAfter) identify(game, player, item, at, page);
 }
 

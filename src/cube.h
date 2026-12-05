@@ -9,12 +9,16 @@ struct Unit;
 
 // Infinite cube ingredients: a Horadric Cube recipe uses nothing up. What the game does with a transmute (the
 // client's request 0x20: a first pass saves the characters, a second makes the products):
-//   the product routine (hooked) takes every item out of the cube (the inventory's own move; the client is not told
-//   yet), makes the products - a new item, or the ingredient itself changed in place for an upgrade, added sockets,
-//   a repair, Clear Sockets - and for Clear Sockets frees what was in the sockets of the item it changes (a routine
-//   of its own, hooked); then it tells the client that every item that was in the cube is gone, frees each
-//   ingredient it used up (the free of an item that lies on no inventory and not on the ground, hooked), and puts
-//   the products in the cube. A portal recipe (the Cow Level, Pandemonium, the red portal) makes its portal instead.
+//   the transmute calls the product routine (the call hooked), which takes every item out of the cube (the
+//   inventory's own move; the client is not told yet), makes the products - a new item, or the ingredient itself
+//   changed in place for an upgrade, added sockets, a repair, Clear Sockets - and for Clear Sockets frees what was in
+//   the sockets of the item it changes (a routine of its own; the call hooked); then it tells the client that every
+//   item that was in the cube is gone, frees each ingredient it used up (the free of an item that lies on no
+//   inventory and not on the ground; the call hooked), and puts the products in the cube. A portal recipe (the Cow
+//   Level, Pandemonium, the red portal) makes its portal instead.
+// The game's calls are hooked, not the routines: other plugins hook their entries (RuffnecKk's Remote Stash the item
+// free, yinyin's Cube Output Quantity the product routine), and the loader takes one hook a routine. Each hook calls
+// the routine at its entry, so such a plugin's hook runs as it would for the game's own call.
 // Under the switch, for the local player, the frees are not made inside the product routine: the items are kept,
 // socket contents taken out the way the routine's own "keep them" variant takes them out (3.3's Clear Sockets uses
 // the other). When the routine is through, each goes back the way the game's quest reward giver hands a player an
@@ -73,27 +77,27 @@ class Kept {
   int count_ = 0;
 };
 
-// The routines hooked: the product routine (game, player, the recipe, its ingredients as matched), and the two
-// frees (game, item).
+// The routines whose calls are hooked: the product routine (game, player, the recipe, its ingredients as matched),
+// and the two frees (game, item).
 using ProductsFn = void(__fastcall*)(void* game, Unit* player, void* recipe, void* inputs) noexcept;
 using FreeFn = void(__fastcall*)(void* game, Unit* item) noexcept;
 
 // After sites::derive() and game::bind(): null when the switch can work, else why not.
 const char* bind();
-// hooks_game.cpp says which frees are hooked; without the socket contents' hook Clear Sockets destroys them.
+// hooks_game.cpp says which calls are hooked; without Clear Sockets' free Clear Sockets destroys the socket contents.
 void hooked(bool sockets);
 bool sockets_kept();
 
-// Server thread, the hook on the product routine: the original, then what it gave up handed back. `free_item` is
-// the original item free, for an item there is no place for anywhere.
-void products(ProductsFn original, FreeFn free_item, void* game, Unit* player, void* recipe, void* inputs);
-// The hook on the item free: true when the item was kept (the free is not made). `from` is the call's return
-// address: only the product routine's own call is taken, inside a transmute the switch was on for.
-bool keep_ingredient(Unit* item, uintptr_t from);
-// The hook on the socket contents' free, before the original: inside such a transmute, for the product routine's
-// own call, what is in the item's sockets is taken out and kept; the original then frees whatever is left in them
-// (nothing, unless the list ran out of room). One taken out that cannot be kept is freed with `free_item`.
-void keep_socketed(void* game, Unit* item, uintptr_t from, FreeFn free_item);
+// Server thread, the hook on the transmute's call of the product routine: `routine` (the product routine, at its
+// entry), then what it gave up handed back. `free_item` is the item free, for an item there is no place for anywhere.
+void products(ProductsFn routine, FreeFn free_item, void* game, Unit* player, void* recipe, void* inputs);
+// The hook on the product routine's call of the item free for an ingredient it used up: true when the item was kept
+// (the free is not made), inside a transmute the switch was on for.
+bool keep_ingredient(Unit* item);
+// The hook on its call of the socket contents' free for Clear Sockets, before the free: inside such a transmute,
+// what is in the item's sockets is taken out and kept; the free then frees whatever is left in them (nothing, unless
+// the list ran out of room). One taken out that cannot be kept is freed with `free_item`.
+void keep_socketed(void* game, Unit* item, FreeFn free_item);
 
 // For the console (any thread).
 struct Stats {

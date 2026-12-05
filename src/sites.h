@@ -59,7 +59,9 @@ enum Id : int {
   kUnitGetRoom,          // UNITS_GetRoom (unit) -> room
   kRoomRemovedUnit,      // (room, type, id): tell the clients a unit left the room
   kUnitFreeCollision,    // (unit): clear the unit's collision footprint
-  kRoomUnlinkUnit,       // (unit): take the unit off its room's unit lists
+  kRoomUnlinkCall,       // the item expiry's call of the room unlink (unit): take the unit off its room's unit
+                         // lists. The routine is the one the call names (dRoomUnlink): D2RLoader 1.4 fills the game's
+                         // with int3 and sends every call of it to its own (D2RCore's RemoveUnitFromRoom)
   kFreeUnit,             // SUNIT_FreeUnit (game, unit)
   // The property roll's call sites that choose rather than roll a value (call instructions): a
   // skill id (skill-rand), a class (randclassskill), one stat of several, the two property-group picks,
@@ -78,11 +80,18 @@ enum Id : int {
   kShouldRemoveOnUse,    // ITEMS_ShouldRemoveOnUse (item) -> bool: a used scroll or potion is removed
   kSyncItemQuantity,     // (game, player, item, delta): a tome's (or stack's) quantity and its bound skill
   kItemUseBookDebit,     // the item-use effect's `call` to it with delta -1 for a tome (call instruction)
-  // Character: the Token of Absolution's reset, and the server's handlers for spending points
-  // (the client's 0x3A / 0x3B requests, 5 bytes: opcode, u16 id, u16 extra points).
-  kResetStatsAndSkills,  // D2GAME_PLAYER_ResetStatsAndSkills (game, player) -> bool (al)
-  kAllocateStatPoints,   // (game, player, packet, size): spends 1 + extra attribute points
-  kAllocateSkillPoints,  // (game, player, packet, size): spends 1 + extra skill points
+  // Character: the Token of Absolution's reset, and what the server's handlers of the client's requests to spend points
+  // (0x3A / 0x3B) call for each point. D2RLoader 1.4 fills the game's handlers with int3 and runs its own, which call
+  // the same routines in the same order; the presets spend points through them, a point at a time, as both do.
+  kResetStatsAndSkills,  // D2GAME_PLAYER_ResetStatsAndSkills (game, player) -> bool (al); its third call works the
+                         // player's items out again (dItemsRefresh), what the attribute handler calls after its points
+  kSpendStatPoint,       // (player, stat 0..3) -> nonzero once one unspent attribute point went into the stat
+  kSpendSkillPoint,      // (u8 bank, player, skill) -> nonzero once one unspent skill point went into the skill; its
+                         // calls name the player's skill (dUnitSkill) and a skill's level (dSkillLevel)
+  kSkillClassTest,       // (player, skill) -> nonzero when the skill is of the player's class
+  kSkillPrereqTest,      // (player, skill) -> nonzero when the player's level and the skill's prerequisites allow it
+  kSkillReqTest,         // (player, skill) -> nonzero when the skill's level and attribute requirements are met
+  kSkillsRefresh,        // (player): the player's skills worked out again, and sent to its client
   // Cannot be poisoned: the antidote potion's cure (its item-use callback), per state it cures. Its five
   // calls name the routines (derived below); the site is the first call instruction.
   kCureStates,
@@ -167,11 +176,14 @@ enum Id : int {
   // Infinite cube ingredients (server thread). A transmute's second pass hands the recipe it matched to the product
   // routine, which takes every item out of the cube, makes the products, frees what Clear Sockets takes out of the
   // item it changes and every ingredient it used up, and puts the products in the cube. The quest reward giver puts
-  // an item in a player's inventory, or at the player's feet, with the game's own routines (derived below).
-  kCubeProducts,         // (game, player, recipe, its ingredients as matched): a recipe's products made
+  // an item in a player's inventory, or at the player's feet, with the game's own routines (derived below). Three of
+  // the game's calls are hooked, not the routines they call: other plugins hook those entries (RuffnecKk's Remote
+  // Stash the item free, yinyin's Cube Output Quantity the product routine), and the loader takes one hook a routine.
+  kCubeProducts,         // (game, player, recipe, its ingredients as matched): a recipe's products made (called)
+  kCubeTransmuteCall,    // the transmute handler's call of the product routine (hooked: the call)
   kItemFree,             // (game, item): an item that lies on no inventory and not on the ground freed, with what
-                         // is in its sockets
-  kSocketedFree,         // (game, item): what is in an item's sockets freed
+                         // is in its sockets (called; the product routine's call of it hooked)
+  kSocketedFree,         // (game, item): what is in an item's sockets freed (called; Clear Sockets' call hooked)
   kItemGive,             // (game, player, item code, level, quality, at the feet if no room) -> the item: a quest
                          // reward made and handed over (read, not called): its calls name the routines
   // God mode (any thread): whether a stat of a kind of unit may go down, asked by D2RCore's four stat writers (set
@@ -188,7 +200,7 @@ enum Id : int {
   // inventory, belt or cube, or onto the cursor, and then tells the clients with the item notice; the identify
   // routine is the one an Identify scroll and Deckard Cain call.
   kItemNotice,           // (game, player, item, flags, command, mode, page, body location, x | y << 16): the clients
-                         // told where an item went (124 callers; hooked, acting only on the pick-up routine's call)
+                         // told where an item went (124 callers; called: the pick-up routine's call of it hooked)
   kItemPickup,           // (player, item id, to the inventory, reach, path test, into the cube) -> al: an item picked
                          // up from the ground (read, not hooked): its last call is the notice of the item's new place
   kItemIdentify,         // (game, player, item, u8 the player's own): an item identified, the client told, a unique
@@ -355,6 +367,13 @@ enum Derived : int {
   // object's destination the town end maker calls (D2RCore's).
   dPortalPair,
   dSetObjectDest,        // (object, u16 level)
+  // The item expiry's: the room unlink its call names (its two calls before it the removal notice and the collision
+  // footprint found above), the entry the game's own callers call, whatever is there now.
+  dRoomUnlink,           // (unit)
+  // Spending points (kSpendStatPoint, kSpendSkillPoint).
+  dItemsRefresh,         // (game, player, 0, 0): what the player's items give, worked out again (the reset's call)
+  dUnitSkill,            // (unit, skill, owner -1) -> the unit's own skill of that id, or 0 (the skill point's call)
+  dSkillLevel,           // (unit, its skill, 0, 0) -> the skill's level without bonuses: the points in it (the same)
   dCount
 };
 
@@ -449,11 +468,13 @@ struct NpcFacts {
   int menu_row_size = 0;
 };
 const NpcFacts& npc_facts();
-// Infinite cube ingredients, read from the code of the four routines above (not known: nothing is taken for granted).
+// Infinite cube ingredients, read from the code of the routines above (not known: nothing is taken for granted).
+// The three calls are `call rel32` instructions (five bytes), each checked to call the routine it is named for.
 struct CubeFacts {
   bool known = false;             // all of it was found, and the routines the four call in common are the same ones
-  uintptr_t ingredient_free = 0;  // where the product routine's free of an ingredient it used up returns to
-  uintptr_t sockets_free = 0;     // ... and its free of what Clear Sockets takes out of the sockets
+  uintptr_t products_call = 0;    // the transmute's call of the product routine
+  uintptr_t ingredient_call = 0;  // the product routine's call of the item free for an ingredient it used up
+  uintptr_t sockets_call = 0;     // ... and its call of the socket contents' free for Clear Sockets (0: not found)
   // How the quest reward giver puts an item in the inventory:
   uintptr_t page_grid = 0;        // (player, page, not classic) -> the grid of an inventory page
   uintptr_t grid_spot = 0;        // (inventory, item, grid, u16* x, u16* y, page) -> nonzero with a free spot there
@@ -499,8 +520,8 @@ const ChronicleFacts& chronicle_facts();
 // Identify on pickup, read from the code of the three routines above (not known: nothing is taken for granted).
 struct IdentifyFacts {
   bool known = false;          // the pick-up routine's notice of the item's new place and the identify routine's
-                               // notice both call the hooked notice routine
-  uintptr_t pickup_notice = 0;  // where the pick-up routine's notice of the item's new place returns to
+                               // notice both call the notice routine
+  uintptr_t pickup_call = 0;   // the pick-up routine's call of the notice of the item's new place (`call rel32`)
   uint32_t identified = 0;     // the item flag the identify routine tests and sets
 };
 const IdentifyFacts& identify_facts();
@@ -721,6 +742,9 @@ size_t entry_bytes(Id id, uint8_t* out, size_t capacity);
 // What changed at a routine's entry since the image was read, for the log of a hook refused for it: another plugin's
 // hook put over it since ("a jump to foo.dll+0x1A2B"), else where its bytes first differ from the signature's.
 void describe_entry(Id id, char* out, size_t size);
+// What the bytes at a call the plugin hooks (or a routine it calls) are now, for the log: a call or a jump and where
+// it leads ("a jump to foo.dll+0x1A2B", "a call of 0x43EC10"), else the first five bytes.
+void describe_code(uintptr_t at, char* out, size_t size);
 
 // True once the image is decrypted: the probe signature (a routine the loader does not patch) matches.
 bool image_ready(uintptr_t exe_base);

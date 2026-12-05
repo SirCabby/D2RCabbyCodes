@@ -85,7 +85,8 @@ names at exits, `map_chests` with `map_chest_tier` "super" / "chests" / "openabl
   entered again. Items: the server's items on the ground (mode 3 or 5) of the area the character is in, read from
   its built rooms when the drop core's hook says something dropped (one read a server frame at the most), an area is
   entered or a switch changes; the client's items on the ground the pass hands the hook; the pick-up routine's notice
-  (the item notice's hook, its return address) takes an item's icon away. A read of an area drops the marks of its items
+  (the hook on its call of the item notice, 0x471E69; until 2026-12-04 the notice's hook, by its return address) takes
+  an item's icon away. A read of an area drops the marks of its items
   no longer on its ground, but for one the client sees there.
 - How they are drawn: once a draw, at the local player's own call, the marks of the automap's layer (a level's layer
   from its record, cached for the draw). A chest's icon is the automap's own tile (tileset 0's chunks, a cell's chunk and
@@ -106,7 +107,8 @@ names at exits, `map_chests` with `map_chest_tier` "super" / "chests" / "openabl
   "s_loadedSpriteAssetPool.IsEmpty()" (D2PrismUI.cpp:230) and "!m_allocCount" (bitmap_allocator.h:29), between the
   routine s_StatsPool box and the four object-pool ones. Closing the game's window in the middle of a game, before
   GameLeft reaches the UI, can still leave them held.
-- Nothing is written, and no new hook: the automap's draw hook, the drop core's, the item notice's, the room fill.
+- Nothing is written, and no new hook: the automap's draw hook, the drop core's, the pick-up's notice's (the item
+  notice's until 2026-12-04), the room fill.
   sites.cpp reads the sprite draw, the crosses' object and size, the options' layout (the tint constant, the opacity,
   the frame), the tileset's chunks and offsets and a cell's arithmetic from the marker draw, the list draw and the
   crosses' set-up (two new read-only signatures), and the HD sprite's frame count and size from the getters it calls;
@@ -234,7 +236,7 @@ value as it moves; the file is written once it is let go ("Named enemy icon size
 ## A picked-up item's icon at once
 
 A picked-up item's icon at once (fixed 2026-11-09; reported as "sometimes picking up a unique or rune takes a little bit
-before the map updates for some people"). The pick-up's notice (the item notice's hook, on the server thread) hands the
+before the map updates for some people"). The pick-up's notice (the hook on its call of the item notice, on the server thread) hands the
 item's id to the automap's next draw, which takes the mark away; but the pick-up tells the client in packets (0x0A off
 the ground, then 0x9C / 0x9D in the inventory or on the cursor) that the client reads at the start of its next frame,
 so when the notice came after the client's packets of a frame and before its automap draw, the automap's pass still
@@ -249,7 +251,7 @@ changes, no new hook or call:
   had the item on the ground; the pick-up is the later word on it).
 And once a second (the check below) a marked item that the game has off the ground goes as for a pick-up (maploot.h
 taken_off; "items: N marked items no longer on the ground, as the game's own units say (no pick-up's notice came) - their
-icons go"): for a notice that never came (another plugin's pick-up, the notice's hook refused). An item the game does not
+icons go"): for a notice that never came (another plugin's pick-up, the pick-up's notice's hook refused). An item the game does not
 have now (its room let go, the item saved) is left as it is.
 
 ## Marks of monsters the game has no more

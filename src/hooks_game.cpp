@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "callsite.h"
 #include "cheats.h"
 #include "chronicle.h"
 #include "context.h"
@@ -159,12 +160,13 @@ WakeFn g_orig_wake = nullptr;
 PortalTripFn g_orig_portal_trip = nullptr;
 NpcMenuFn g_orig_npc_menu = nullptr;
 ProtectedStatFn g_orig_protected_stat = nullptr;
-// Infinite cube ingredients: the cube's product routine, the item free and the socket contents' free (cube.h).
-cube::ProductsFn g_orig_cube_products = nullptr;
-cube::FreeFn g_orig_item_free = nullptr;
-cube::FreeFn g_orig_socketed_free = nullptr;
-// Identify on pickup: the item notice (autoid.h).
-autoid::NoticeFn g_orig_item_notice = nullptr;
+// Infinite cube ingredients: the routines whose calls are hooked, called at their entries (cube.h): the cube's product
+// routine, the item free and the socket contents' free.
+cube::ProductsFn g_cube_products = nullptr;
+cube::FreeFn g_item_free = nullptr;
+cube::FreeFn g_socketed_free = nullptr;
+// Identify on pickup and the map's items: the item notice, whose call by the pick-up routine is hooked (autoid.h).
+autoid::NoticeFn g_item_notice = nullptr;
 // Passive mercenary and minions: the AI dispatcher, the enemy test and the kept target's getter (passive.h).
 passive::DispatchFn g_orig_ai_dispatch = nullptr;
 passive::EnemyTestFn g_orig_enemy_test = nullptr;
@@ -181,9 +183,8 @@ enemies::ModsRunFn g_orig_mods_run = nullptr;
 enemies::ClientModsFn g_orig_client_mods = nullptr;
 // Enemies, chests and items on the map: the automap's marker decision (mapmarks.h, maploot.h).
 MarkerDecisionFn g_orig_marker_decision = nullptr;
-// Identify on pickup, and the map's items taken off it as they are picked up: the item notice. Hooked only once one of
-// those switches is on: another plugin may check that routine's bytes (Reimagined's Gem Bag UI does, before every
-// withdrawal and deposit, and refuses them while anything is hooked there).
+// Identify on pickup, and the map's items taken off it as they are picked up: the pick-up routine's call of the item
+// notice. Hooked only once one of those switches is on.
 constexpr LONG kNoticeUnbound = 0, kNoticeWaiting = 1, kNoticeInstalling = 2, kNoticeIn = 3, kNoticeRefused = 4;
 volatile LONG g_notice_state = kNoticeUnbound;
 volatile LONG g_pay_seen = 0;          // the first payments not taken are logged
@@ -1022,39 +1023,6 @@ uint64_t __fastcall hk_npc_menu(Unit* npc, int32_t after_speech) noexcept {
   return g_orig_npc_menu ? g_orig_npc_menu(npc, after_speech) : 0;
 }
 
-// A cube recipe's products (the transmute's second pass, after the characters were saved). Under the switch the
-// ingredients the routine uses up, and what Clear Sockets takes out of the sockets, are kept by the two frees below
-// and handed back to the player once the routine is through (cube.cpp).
-void __fastcall hk_cube_products(void* game, Unit* player, void* recipe, void* inputs) noexcept {
-  cube::products(g_orig_cube_products, g_orig_item_free, game, player, recipe, inputs);
-}
-
-// The free of an item that lies on no inventory and not on the ground: every sale, every item used up, every item of
-// a unit that goes. Only the product routine's own free of an ingredient, inside a transmute the switch is on for
-// (its return address says which call it is), is not made.
-void __fastcall hk_item_free(void* game, Unit* item) noexcept {
-  const uintptr_t from = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-  if (cube::keep_ingredient(item, from)) return;
-  if (g_orig_item_free) g_orig_item_free(game, item);
-}
-
-// The free of what is in an item's sockets. For Clear Sockets inside such a transmute the socket contents are taken
-// out and kept first; the game's own free then finds the sockets empty.
-void __fastcall hk_socketed_free(void* game, Unit* item) noexcept {
-  cube::keep_socketed(game, item, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), g_orig_item_free);
-  if (g_orig_socketed_free) g_orig_socketed_free(game, item);
-}
-
-// The clients told where an item went: every move of an item comes here (124 callers). Only the pick-up routine's
-// notice of the item it has just put in the inventory, the belt or the cube, or on the cursor, is taken (its return
-// address says which call it is): under the switch the local player's item is identified around it (autoid.cpp).
-void __fastcall hk_item_notice(void* game, Unit* player, Unit* item, uint32_t flags, uint32_t command, int32_t mode,
-                               uint32_t page, uint32_t body, uint32_t position) noexcept {
-  const uintptr_t from = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-  autoid::notice(g_orig_item_notice, game, player, item, flags, command, mode, page, body, position, from);
-  // The pick-up's own notice: the item is off the ground (its icon on the map goes).
-  if (sites::identify_facts().known && from == sites::identify_facts().pickup_notice) maploot::picked_up(item);
-}
 
 // A monster's AI tick: every monster's, the mercenary's and every summon's included, comes here. For a pet of the
 // local player's that its switch keeps passive the thread is marked for the length of the tick (passive.cpp); any
@@ -1248,6 +1216,41 @@ bool install_one(sites::Id id, Fn detour, Fn* original, const char* what) {
   return true;
 }
 
+// A hook on one of the game's call instructions (callsite.h): its five bytes, still a call of `callee`, handed to the
+// loader with the thunk as the detour; no trampoline is kept (the thunk's impl calls the routine at its entry).
+// `resume` gets the call's return address first: the thunk pushes it from the moment the hook is on.
+bool install_call(uintptr_t call, uintptr_t callee, void (*thunk)() noexcept, uintptr_t* resume, const char* what) {
+  const D2RL::PluginContext* ctx = context();
+  const uintptr_t base = sites::exe_base();
+  uint8_t bytes[5] = {};
+  if (!ctx || !call || !callee || !thunk || !resume) {
+    log_warn("hooks: %s not found - not hooked", what);
+    return false;
+  }
+  const bool read = mem::copy_from(bytes, call, sizeof(bytes));
+  int32_t rel = 0;
+  std::memcpy(&rel, bytes + 1, sizeof(rel));
+  if (!read || bytes[0] != 0xE8 || call + sizeof(bytes) + static_cast<intptr_t>(rel) != callee) {
+    // Another plugin's hook or patch on this very call, put there since the image was read.
+    char now[160];
+    sites::describe_code(call, now, sizeof(now));
+    log_error("hooks: %s not hooked - the call at 0x%llX is no longer the game's (now %s): another plugin's hook or "
+              "patch, and the loader takes one a place",
+              what, static_cast<unsigned long long>(call - base), now);
+    return false;
+  }
+  *resume = call + sizeof(bytes);
+  if (!ctx->InstallInlineHook(call - base, bytes, static_cast<uint32_t>(sizeof(bytes)), reinterpret_cast<void*>(thunk),
+                              nullptr)) {
+    log_error("hooks: the loader refused the hook on %s (0x%llX) - another plugin may own it", what,
+              static_cast<unsigned long long>(call - base));
+    return false;
+  }
+  logf("hooks: %s hooked at 0x%llX (the call; the routine at 0x%llX is not hooked)", what,
+       static_cast<unsigned long long>(call - base), static_cast<unsigned long long>(callee - base));
+  return true;
+}
+
 // --- the game's present: the panel's way past a hook that took DXGI's Present ---------------------------
 // pm_dxgi::Instance::Present (instance, result out, record) -> result: the record's +0 the swap chain the frame goes
 // to (the signature holds the `mov rcx, [r9]` that reads it). The overlay draws the panel here while another hook
@@ -1390,6 +1393,61 @@ extern "C" __attribute__((naked)) void d2rcc_marker_decision_thunk() noexcept {
       "jmp d2rcc_marker_decision_impl");
 }
 
+// --- the game's calls hooked in place of the routines they call (callsite.h) -----------------------------------------
+// Infinite cube ingredients (server thread). The transmute's call of the cube's product routine (its second pass,
+// after the characters were saved): under the switch the ingredients the routine uses up, and what Clear Sockets
+// takes out of the sockets, are kept at the routine's two calls below and handed back to the player once it is
+// through (cube.cpp). The routine is called at its entry: another plugin's hook there (yinyin's Cube Output
+// Quantity) runs as for the game's own call.
+extern "C" {
+uintptr_t d2rcc_cube_products_resume = 0;  // the call's return address, pushed by its thunk
+}
+extern "C" void d2rcc_cube_products_impl(void* game, d2rcc::game::Unit* player, void* recipe, void* inputs) noexcept {
+  using namespace d2rcc::hooks;
+  d2rcc::cube::products(g_cube_products, g_item_free, game, player, recipe, inputs);
+}
+D2RCC_CALL_SITE_THUNK(d2rcc_cube_products_thunk, d2rcc_cube_products_resume, d2rcc_cube_products_impl)
+
+// The product routine's free of an ingredient it used up: inside a transmute the switch is on for, the item is kept
+// and the free not made; else the item free, at its entry (RuffnecKk's Remote Stash hooks it).
+extern "C" {
+uintptr_t d2rcc_cube_ingredient_resume = 0;  // the call's return address, pushed by its thunk
+}
+extern "C" void d2rcc_cube_ingredient_impl(void* game, d2rcc::game::Unit* item) noexcept {
+  using namespace d2rcc::hooks;
+  if (d2rcc::cube::keep_ingredient(item)) return;
+  if (g_item_free) g_item_free(game, item);
+}
+D2RCC_CALL_SITE_THUNK(d2rcc_cube_ingredient_thunk, d2rcc_cube_ingredient_resume, d2rcc_cube_ingredient_impl)
+
+// Its free of what Clear Sockets takes out of the item it changes: inside such a transmute the socket contents are
+// taken out and kept first; the free then finds the sockets empty.
+extern "C" {
+uintptr_t d2rcc_cube_sockets_resume = 0;  // the call's return address, pushed by its thunk
+}
+extern "C" void d2rcc_cube_sockets_impl(void* game, d2rcc::game::Unit* item) noexcept {
+  using namespace d2rcc::hooks;
+  d2rcc::cube::keep_socketed(game, item, g_item_free);
+  if (g_socketed_free) g_socketed_free(game, item);
+}
+D2RCC_CALL_SITE_THUNK(d2rcc_cube_sockets_thunk, d2rcc_cube_sockets_resume, d2rcc_cube_sockets_impl)
+
+// Identify on pickup, and the map's items (server thread): the pick-up routine's notice of the item it has just put
+// in the inventory, the belt or the cube, or on the cursor. Under the switch the local player's item is identified
+// around it (autoid.cpp); the item is off the ground, so its icon on the map goes. The notice itself (124 callers) is
+// other plugins' to hook, and Reimagined's Gem Bag UI refuses to act while its bytes are not the game's.
+extern "C" {
+uintptr_t d2rcc_pickup_notice_resume = 0;  // the call's return address, pushed by its thunk
+}
+extern "C" void d2rcc_pickup_notice_impl(void* game, d2rcc::game::Unit* player, d2rcc::game::Unit* item,
+                                         uint32_t flags, uint32_t command, int32_t mode, uint32_t page, uint32_t body,
+                                         uint32_t position) noexcept {
+  using namespace d2rcc::hooks;
+  d2rcc::autoid::notice(g_item_notice, game, player, item, flags, command, mode, page, body, position);
+  d2rcc::maploot::picked_up(item);
+}
+D2RCC_CALL_SITE_THUNK(d2rcc_pickup_notice_thunk, d2rcc_pickup_notice_resume, d2rcc_pickup_notice_impl)
+
 namespace d2rcc::hooks {
 
 namespace {
@@ -1404,21 +1462,21 @@ bool notice_wanted() {
 void install_wanted() {
   if (g_notice_state != kNoticeWaiting || !notice_wanted()) return;
   if (InterlockedCompareExchange(&g_notice_state, kNoticeInstalling, kNoticeWaiting) != kNoticeWaiting) return;
-  // The loader writes the original's pointer before it turns the hook on: a notice the game sends meanwhile goes
-  // through either way.
-  const bool in = install_one(sites::kItemNotice, &hk_item_notice, &g_orig_item_notice, "item notice");
+  // The notice the impl calls, and the call's return address its thunk pushes, are set before the hook goes on.
+  g_item_notice = reinterpret_cast<autoid::NoticeFn>(sites::address(sites::kItemNotice));
+  const bool in = g_item_notice && install_call(sites::identify_facts().pickup_call, sites::address(sites::kItemNotice),
+                                                &d2rcc_pickup_notice_thunk, &d2rcc_pickup_notice_resume,
+                                                "the pick-up's item notice");
   InterlockedExchange(&g_notice_state, in ? kNoticeIn : kNoticeRefused);
   if (!in) {
-    cheats::set_why_not(cheats::kAutoIdentify, "item notice not hooked");
+    cheats::set_why_not(cheats::kAutoIdentify, "pick-up's notice not hooked");
     return;
   }
   const char* by = cheats::enabled(cheats::kAutoIdentify) ? "identify on pickup"
                    : cheats::enabled(cheats::kMapUniques) ? "unique items on the map"
                    : cheats::enabled(cheats::kMapSets)    ? "set items on the map"
                                                           : "runes on the map";
-  logf("hooks: the item notice is hooked now that %s is on (it stays until the game is closed; a plugin that checks "
-       "that routine's bytes before it acts, Reimagined's Gem Bag UI, refuses to act from here on)",
-       by);
+  logf("hooks: the pick-up's item notice is hooked now that %s is on (it stays until the game is closed)", by);
 }
 
 bool install() {
@@ -1592,27 +1650,38 @@ bool install() {
   const char* npc_why = npcservice::bind();
   const bool npc_menu =
       !npc_why && install_one(sites::kNpcMenuOpen, &hk_npc_menu, &g_orig_npc_menu, "client's NPC menu");
-  // Infinite cube ingredients: the two frees first (they keep nothing until a transmute is marked), then the product
-  // routine, which marks one. Without the socket contents' free Clear Sockets destroys them as the game does.
+  // Infinite cube ingredients: three of the game's calls, not the routines they call (other plugins hook those
+  // entries). The product routine's two frees first (they keep nothing until a transmute is marked), then the
+  // transmute's call of the routine, which marks one. Without Clear Sockets' free its socket contents are destroyed as
+  // the game has it. The routines the impls call, at their entries, are set before any hook goes on.
   const char* cube_why = cube::bind();
-  const bool item_free = !cube_why && install_one(sites::kItemFree, &hk_item_free, &g_orig_item_free, "item free");
-  const bool socketed_free = item_free && sites::cube_facts().sockets_free && game::has_socket_takeout() &&
-                             install_one(sites::kSocketedFree, &hk_socketed_free, &g_orig_socketed_free,
-                                         "socket contents free");
+  const sites::CubeFacts& cf = sites::cube_facts();
+  g_cube_products = reinterpret_cast<cube::ProductsFn>(sites::address(sites::kCubeProducts));
+  g_item_free = reinterpret_cast<cube::FreeFn>(sites::address(sites::kItemFree));
+  g_socketed_free = reinterpret_cast<cube::FreeFn>(sites::address(sites::kSocketedFree));
+  const bool ingredient_free =
+      !cube_why && g_item_free && g_cube_products &&
+      install_call(cf.ingredient_call, sites::address(sites::kItemFree), &d2rcc_cube_ingredient_thunk,
+                   &d2rcc_cube_ingredient_resume, "the cube's free of an ingredient");
+  const bool sockets_free = ingredient_free && cf.sockets_call && game::has_socket_takeout() && g_socketed_free &&
+                            install_call(cf.sockets_call, sites::address(sites::kSocketedFree),
+                                         &d2rcc_cube_sockets_thunk, &d2rcc_cube_sockets_resume,
+                                         "Clear Sockets' free of the socket contents");
   const bool cube_products =
-      item_free && install_one(sites::kCubeProducts, &hk_cube_products, &g_orig_cube_products, "cube products");
-  cube::hooked(socketed_free);
-  if (cube_products && !socketed_free)
+      ingredient_free && install_call(cf.products_call, sites::address(sites::kCubeProducts),
+                                      &d2rcc_cube_products_thunk, &d2rcc_cube_products_resume,
+                                      "the transmute's call of the cube's product routine");
+  cube::hooked(sockets_free);
+  if (cube_products && !sockets_free)
     logf("hooks: infinite cube ingredients leaves what Clear Sockets takes out of the sockets to the game: destroyed");
-  // Identify on pickup: the item notice, which acts only on the pick-up routine's call (its return address, read by
-  // sites.cpp); inside it the game's identify routine.
-  // The map's unique, set and rune items lose their icons as the same notice says they were picked up. The notice is
-  // hooked only once one of those switches is on (now, or later from the watchdog: install_wanted).
+  // Identify on pickup: the pick-up routine's call of the item notice (read by sites.cpp); around it the game's
+  // identify routine. The map's unique, set and rune items lose their icons as that notice says they were picked up.
+  // The call is hooked only once one of those switches is on (now, or later from the watchdog: install_wanted).
   const char* autoid_why = autoid::bind();
   InterlockedExchange(&g_notice_state, autoid_why ? kNoticeUnbound : kNoticeWaiting);
   if (!autoid_why && !notice_wanted())
-    logf("hooks: the item notice is hooked only once identify on pickup or the map's unique, set or rune items are "
-         "switched on (another plugin may check that routine's bytes: Reimagined's Gem Bag UI does)");
+    logf("hooks: the pick-up's item notice is hooked only once identify on pickup or the map's unique, set or rune "
+         "items are switched on");
   install_wanted();
   // Passive mercenary and minions: the enemy test and the kept target's getter first (they answer as the game does
   // while no tick is marked), then the AI dispatcher, which marks a passive pet's.
@@ -1775,12 +1844,12 @@ bool install() {
                                     : !npc_menu ? "NPC menu routine not hooked"
                                                 : npcservice::why_not(static_cast<npcservice::Service>(s)));
   }
-  cheats::set_why_not(cheats::kInfiniteCubeIngredients, cube_why        ? cube_why
-                                                         : !item_free     ? "item free not hooked"
-                                                         : !cube_products ? "cube routine not hooked"
-                                                                          : nullptr);
+  cheats::set_why_not(cheats::kInfiniteCubeIngredients, cube_why          ? cube_why
+                                                         : !ingredient_free ? "cube's ingredient free not hooked"
+                                                         : !cube_products   ? "transmute's cube call not hooked"
+                                                                            : nullptr);
   cheats::set_why_not(cheats::kAutoIdentify, autoid_why                          ? autoid_why
-                                             : g_notice_state == kNoticeRefused ? "item notice not hooked"
+                                             : g_notice_state == kNoticeRefused ? "pick-up's notice not hooked"
                                                                                  : nullptr);
   cheats::set_why_not(cheats::kHomeTown, !regen       ? "stat regeneration not hooked"
                                          : portal_why ? portal_why
@@ -1794,10 +1863,11 @@ bool install() {
                            : !game::has_respec() ? "the game's reset routine not found"
                                                  : nullptr;
   cheats::set_why_not(cheats::kRespec, respec_why);
-  cheats::set_why_not(cheats::kPresets, respec_why                ? respec_why
-                                        : !game::has_spenders()   ? "the game's point handlers not found"
-                                        : !game::has_base_stat()  ? "the base stat getter not found"
-                                                                  : nullptr);
+  cheats::set_why_not(cheats::kPresets, respec_why                   ? respec_why
+                                        : !game::has_spenders()      ? "the game's point spending not found"
+                                        : !character::has_tables()   ? "the game's skill table is unavailable"
+                                        : !game::has_base_stat()     ? "the base stat getter not found"
+                                                                     : nullptr);
   if (g_life_guarded)
     logf("hooks: god mode refuses every lowering of a player's life (the protected-stat test)%s",
          execute ? ", and takes the rest of a hit on you away"
@@ -1854,10 +1924,6 @@ void uninstall() {
   g_orig_npc_menu = nullptr;
   g_orig_protected_stat = nullptr;
   g_life_guarded = false;
-  g_orig_cube_products = nullptr;
-  g_orig_item_free = nullptr;
-  g_orig_socketed_free = nullptr;
-  g_orig_item_notice = nullptr;
   g_orig_ai_dispatch = nullptr;
   g_orig_enemy_test = nullptr;
   g_orig_kept_target = nullptr;

@@ -154,8 +154,12 @@ const Spec kSpecs[kCount] = {
      "48 85 C9 74 69 48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 41 8B F8 8B F2 48 8B D9 E8 ?? ?? ?? ??", 0, 0x2EF4D0},
     {kUnitFreeCollision, "unit: collision footprint",
      "48 89 5C 24 10 48 89 6C 24 18 56 57 41 54 41 56 41 57 48 83 EC 30 48 8B D9 E8 ?? ?? ?? ?? 44 8B E0", 0, 0x348B00},
-    {kRoomUnlinkUnit, "room: unlink unit", "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 33 F6 48 8B D9 48 85 C9 75 1E", 0,
-     0x38EFE0},
+    // The item expiry's calls on its item (rbx): the removal notice (the room in rbp, the type and id worked out
+    // before it), the collision footprint, the room unlink (the call this site is), then the item's mode. The
+    // unlink's own entry is not looked for: D2RLoader 1.4 runs its own version of the room lists there.
+    {kRoomUnlinkCall, "room: unlink unit (the item expiry's call)",
+     "44 8B C7 8B D0 48 8B CD E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 33 D2 48 8B CB E8", -24,
+     0x44180B},
     {kFreeUnit, "SUNIT_FreeUnit", "48 89 74 24 18 57 48 83 EC 20 48 8B FA 48 8B F1 48 85 C9 75 13 88 4C 24 30", 0,
      0x48FAA0},
     // The property roll's choice sites (the call instructions): they pick an id, not a value.
@@ -196,15 +200,43 @@ const Spec kSpecs[kCount] = {
      "48 89 5C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 E8 ?? ?? ?? ?? 48 8B D7 48 8B CB E8 ?? ?? ?? ?? 45 33 C9 45 33 C0 "
      "48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? BA 02 00 00 00 4C 8B C7",
      0, 0x580F20},
-    // The two point handlers check the packet size (5) right after their prologues.
-    {kAllocateStatPoints, "server: spend attribute points (0x3A)",
-     "40 53 55 56 57 41 55 41 56 41 57 48 81 EC C0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 A0 00 00 00 49 "
-     "63 D9 49 8B F8 48 89 54 24 70 48 8B F2 48 8B E9 83 FB 05 74",
-     0, 0x4B3C70},
-    {kAllocateSkillPoints, "server: spend skill points (0x3B)",
-     "40 55 53 56 57 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC D0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 0F "
-     "49 63 D9 49 8B F8 48 89 55 CF 48 8B F2 4C 8B E9 83 FB 05 74",
-     0, 0x4B3EE0},
+    // What the point handlers (the game's 0x4B3C70 / 0x4B3EE0, D2RLoader 1.4's own) call for each point. An attribute
+    // point: the player's unspent points (stat 4) asked first, then the stat's case of four.
+    {kSpendStatPoint, "server: spend an attribute point",
+     "48 89 5C 24 08 57 48 83 EC 20 45 33 C0 8B DA 48 8B F9 41 8D 50 04 E8 ?? ?? ?? ?? 85 C0 0F 84 ?? ?? ?? ?? 85 DB "
+     "74 ?? 83 EB 01 74 ?? 83 EB 01 74",
+     0, 0x52DD10},
+    // A skill point: the skill's row (its point cost calc at +0x210, -1 when a point costs one), then the player's
+    // skill (owner -1) and its level for the cost: the two calls derived (dUnitSkill, dSkillLevel).
+    {kSpendSkillPoint, "server: spend a skill point",
+     "48 89 5C 24 18 48 89 6C 24 20 57 41 56 41 57 48 83 EC 30 48 8B EA 45 8B F0 41 8B D0 44 0F B6 F9 E8 ?? ?? ?? ?? "
+     "48 8B F8 48 85 C0 0F 84 ?? ?? ?? ?? 83 B8 10 02 00 00 FF BB 01 00 00 00 74 ?? 41 B8 FF FF FF FF 41 8B D6 48 8B "
+     "CD 33 DB E8 ?? ?? ?? ?? 48 85 C0 74 ?? 45 33 C9 44 8D 43 01 48 8B D0 48 8B CD E8",
+     0, 0x438670},
+    // The skill handler's tests of a point. The class: the row's class byte (+0x2C) against the unit's class.
+    {kSkillClassTest, "skill: of the player's class",
+     "48 89 5C 24 10 57 48 83 EC 20 8B FA 48 8B D9 48 85 C9 74 ?? E8 ?? ?? ?? ?? 85 C0 74 ?? 48 8D 4C 24 30 C6 44 24 "
+     "30 00 E8 ?? ?? ?? ?? 84 C0 74 01 CC 48 85 DB 74 ?? 48 8B CB E8 ?? ?? ?? ?? 85 C0 75 ?? 48 8B CB E8 ?? ?? ?? ?? "
+     "0F B6 C8 8B D7 E8 ?? ?? ?? ?? 48 8B F8 48 85 C0 74 ?? 41 B8 ?? ?? 00 00 48 8D 15 ?? ?? ?? ?? 48 8B CB E8 ?? ?? "
+     "?? ?? 0F BE 4F 2C 3B C8 75",
+     0, 0x436BD0},
+    // The player's level (stat 12) against the skill's required level, then its prerequisite skills (+0x21E on).
+    {kSkillPrereqTest, "skill: level and prerequisites",
+     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 8B F2 48 8B D9 E8 ?? ?? ?? ?? 0F "
+     "B6 C8 8B D6 E8 ?? ?? ?? ?? 48 8B F8 48 85 C0 74 ?? 45 33 C0 48 8B CB 41 8D 50 0C E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? "
+     "?? 44 8B F0 85 C9 75 ?? 8B D6 48 8B CB E8 ?? ?? ?? ?? 41 3B C6 7F ?? 8B 0D ?? ?? ?? ?? 0F BF AF 1E 02 00 00",
+     0, 0x339330},
+    // The row's flags (+0x25) against the game's, then the level and the four attributes it asks for (+0x216 on).
+    {kSkillReqTest, "skill: requirements",
+     "48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 8B EA 48 8B F1 E8 ?? ?? ?? ?? 0F B6 C8 8B D5 E8 ?? ?? ?? ?? 48 8B "
+     "F8 48 85 C0 0F 84 ?? ?? ?? ?? 44 0F B6 40 25 44 84 05 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? 45 33 C0 48 89 5C 24 30 48 "
+     "8B CE 41 8D 50 0C E8",
+     0, 0x339C00},
+    // After the points: the skill list refreshed (flag 1), then sent to the client of a server unit.
+    {kSkillsRefresh, "skill: the player's skills refreshed",
+     "40 53 48 83 EC 20 B2 01 48 8B D9 E8 ?? ?? ?? ?? 48 8B CB E8 ?? ?? ?? ?? 85 C0 75 ?? 48 8B CB E8 ?? ?? ?? ?? 48 "
+     "8B C8 48 8B D3 48 83 C4 20 5B E9",
+     0, 0x438970},
     // The antidote's cure, per state: the stat list (`mov rcx, rsi` first), unlink, free (the game's
     // data context byte in ecx), then the state test and `toggle (unit, state, 0)`.
     {kCureStates, "antidote cure -> state routine calls",
@@ -440,6 +472,12 @@ const Spec kSpecs[kCount] = {
      "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 08 EA FF FF B8 F8 16 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 8B 05 "
      "?? ?? ?? ?? 48 33 C4 48 89 85 E0 15 00 00 33 C0 4C 89 45 B8 45 33 ED 48 89 54 24 60",
      0, 0x5269C0},
+    // The transmute handler's call of it: the recipe matched for the game's bank (`movzx ecx, [r13+106h]`, the
+    // lookup's answer in r8), the inputs at [rsp+60h], the player in r14, the game in r13; nothing read back
+    // (`mov eax, ebp`). The pattern starts before the call.
+    {kCubeTransmuteCall, "cube: the transmute's call of the product routine",
+     "41 0F B6 8D 06 01 00 00 E8 ?? ?? ?? ?? 4C 8B C0 4C 8D 4C 24 ?? 49 8B D6 49 8B CD E8 ?? ?? ?? ?? 8B C5 EB", -27,
+     0x4F27BD},
     // The free of an item: it must lie on the ground nowhere (the room getter answers 0, else an assert) and on no
     // inventory (the item's inventory, 0 or an assert), then the unit is freed.
     {kItemFree, "item free (on no inventory, not on the ground)",
@@ -813,6 +851,7 @@ uintptr_t find_in(uintptr_t from, size_t span, const char* pattern) {
 // a jump out of the image, to the hook's code. Its offsets in `copy` (the .text snapshot at `text`); `to` gets where
 // the jump of the first one leads.
 constexpr size_t kHookJump = 5;
+constexpr size_t kJumpRead = 14;  // the longest jump described: `jmp [rip+0]` and its 8-byte address
 
 std::vector<size_t> behind_a_hook(const std::vector<uint8_t>& copy, uintptr_t text, const mem::Range& image,
                                   const mem::Pattern& p, uintptr_t* to) {
@@ -833,19 +872,52 @@ std::vector<size_t> behind_a_hook(const std::vector<uint8_t>& copy, uintptr_t te
   return out;
 }
 
-// Where a hook's jump leads, for the log: the loader's jump to a relay page beside the routine (`jmp [rip+0]` and an
-// address), the relay's to the hook's code, in the module that made it ("pyre-lootfilter.dll+0x1A2B").
-void describe_hook(uintptr_t to, char* out, size_t size) {
-  uint8_t relay[14] = {};
-  uintptr_t code = to;
-  if (mem::copy_from(relay, to, sizeof(relay)) && relay[0] == 0xFF && relay[1] == 0x25 && relay[2] == 0 &&
-      relay[3] == 0 && relay[4] == 0 && relay[5] == 0) {
-    uint64_t abs = 0;
-    std::memcpy(&abs, relay + 6, sizeof(abs));
-    if (abs) code = static_cast<uintptr_t>(abs);
+// Where another plugin's hook over the routine at `at` leads: its entry a `jmp rel32` out of the image (0: none).
+uintptr_t hooked_to(uintptr_t at) {
+  const uintptr_t to = jmp_at(at);
+  return to && !mem::module_range(g_base).contains(to) ? to : 0;
+}
+
+// One jump instruction at `at` (its bytes in b, kJumpRead of them), for the log: `jmp rel32`, or `jmp [rip+disp32]`
+// (disp 0: its address the next 8 bytes; else a slot, as the loader's stubs in its section of the image read
+// D2RCore's routines). Where it leads (0: no such jump, or a slot that cannot be read).
+uintptr_t jump_step(uintptr_t at, const uint8_t* b) {
+  if (b[0] == 0xE9) {
+    int32_t rel = 0;
+    std::memcpy(&rel, b + 1, sizeof(rel));
+    return at + 5 + static_cast<intptr_t>(rel);
   }
+  if (b[0] == 0xFF && b[1] == 0x25) {
+    int32_t disp = 0;
+    std::memcpy(&disp, b + 2, sizeof(disp));
+    if (disp != 0) return mem::read_ptr(at + 6 + static_cast<intptr_t>(disp));
+    uint64_t abs = 0;
+    std::memcpy(&abs, b + 6, sizeof(abs));
+    return static_cast<uintptr_t>(abs);
+  }
+  return 0;
+}
+
+// Past relays and stubs (a jump where a jump leads, a few steps, outside the game's code): the code that runs.
+uintptr_t follow(uintptr_t to) {
+  const mem::Range text = mem::section(g_base, ".text");
+  for (int step = 0; step < 3 && to && !text.contains(to); ++step) {
+    uint8_t b[kJumpRead] = {};
+    if (!mem::copy_from(b, to, sizeof(b))) break;
+    const uintptr_t next = jump_step(to, b);
+    if (!next) break;
+    to = next;
+  }
+  return to;
+}
+
+// Where a hook's jump leads, for the log: past the loader's relay (`jmp [rip+0]` and an address) or a stub of its
+// section, the code in the module that has it ("pyre-lootfilter.dll+0x1A2B", "D2RCore.dll+0xA1D810").
+void describe_hook(uintptr_t to, char* out, size_t size) {
+  const uintptr_t code = follow(to);
   HMODULE m = nullptr;
-  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+  if (code &&
+      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                          reinterpret_cast<LPCWSTR>(code), &m) &&
       m) {
     wchar_t path[MAX_PATH] = {};
@@ -858,6 +930,30 @@ void describe_hook(uintptr_t to, char* out, size_t size) {
     std::snprintf(out, size, "%s+0x%llX", utf8, static_cast<unsigned long long>(code - reinterpret_cast<uintptr_t>(m)));
   } else {
     std::snprintf(out, size, "0x%llX", static_cast<unsigned long long>(code));
+  }
+}
+
+// What lies at a site's research RVA, for the log of one not found: its first bytes, and what they say. D2RLoader 1.4
+// fills a routine it runs its own version of with int3 (its callers sent to its version: the room unlink, the 99
+// client command handlers).
+void describe_seed(const Spec& s, const mem::Range& text, char* out, size_t size) {
+  out[0] = 0;
+  const uintptr_t at = g_base + static_cast<uintptr_t>(s.seed_rva);
+  uint8_t b[16] = {};
+  if (!s.seed_rva || !text.contains(at) || !mem::copy_from(b, at, sizeof(b))) return;
+  size_t n = static_cast<size_t>(std::snprintf(out, size, ": now"));
+  bool int3 = true;
+  for (size_t k = 0; k < sizeof(b) && n < size; ++k) {
+    n += static_cast<size_t>(std::snprintf(out + n, size - n, " %02X", b[k]));
+    int3 = int3 && b[k] == 0xCC;
+  }
+  if (n >= size) return;
+  if (int3) {
+    std::snprintf(out + n, size - n, ", int3: the loader runs its own version of the routine");
+  } else if (const uintptr_t to = jump_step(at, b); to && !text.contains(to)) {
+    char where[96] = {};
+    describe_hook(to, where, sizeof(where));
+    std::snprintf(out + n, size - n, ", a jump to %s", where);
   }
 }
 
@@ -929,18 +1025,13 @@ void describe_entry(Id id, char* out, size_t size) {
   const Spec& s = kSpecs[id];
   const mem::Pattern p = mem::parse_pattern(s.pattern);
   const size_t n = p.bytes.size() + static_cast<size_t>(s.offset);
-  std::vector<uint8_t> now(n);
-  if (n < kHookJump || !mem::copy_from(now.data(), at, n)) return;
-  if (now[0] == 0xE9) {
-    int32_t rel = 0;
-    std::memcpy(&rel, &now[1], sizeof(rel));
-    const uintptr_t to = at + kHookJump + static_cast<intptr_t>(rel);
-    if (!mem::module_range(g_base).contains(to)) {
-      char where[96] = {};
-      describe_hook(to, where, sizeof(where));
-      std::snprintf(out, size, "a jump to %s", where);
-      return;
-    }
+  std::vector<uint8_t> now(n < kJumpRead ? kJumpRead : n);
+  if (n < kHookJump || !mem::copy_from(now.data(), at, now.size())) return;
+  if (const uintptr_t to = jump_step(at, now.data()); to && !mem::section(g_base, ".text").contains(to)) {
+    char where[96] = {};
+    describe_hook(to, where, sizeof(where));
+    std::snprintf(out, size, "a jump to %s", where);
+    return;
   }
   for (size_t k = 0; k < p.bytes.size(); ++k) {
     const size_t i = static_cast<size_t>(s.offset) + k;
@@ -950,6 +1041,32 @@ void describe_entry(Id id, char* out, size_t size) {
     return;
   }
   std::snprintf(out, size, "the signature's bytes, as when the image was read");
+}
+
+void describe_code(uintptr_t at, char* out, size_t size) {
+  if (!out || !size) return;
+  std::snprintf(out, size, "unreadable");
+  uint8_t now[kJumpRead] = {};
+  if (!at || !mem::copy_from(now, at, sizeof(now))) return;
+  uintptr_t to = 0;
+  if (now[0] == 0xE8) {
+    int32_t rel = 0;
+    std::memcpy(&rel, &now[1], sizeof(rel));
+    to = at + kHookJump + static_cast<intptr_t>(rel);
+  } else {
+    to = jump_step(at, now);
+  }
+  if (to) {
+    const mem::Range text = mem::section(g_base, ".text");
+    char where[96] = {};
+    if (text.contains(to))
+      std::snprintf(where, sizeof(where), "0x%llX", static_cast<unsigned long long>(to - g_base));
+    else
+      describe_hook(to, where, sizeof(where));
+    std::snprintf(out, size, "%s %s", now[0] == 0xE8 ? "a call of" : "a jump to", where);
+    return;
+  }
+  std::snprintf(out, size, "the bytes %02X %02X %02X %02X %02X", now[0], now[1], now[2], now[3], now[4]);
 }
 
 bool image_ready(uintptr_t exe_base) {
@@ -1016,7 +1133,9 @@ int resolve(uintptr_t exe_base) {
     }
     if (r.hits == 1) ++usable;
     if (hits.empty()) {
-      logf("sites: %-48s  NOT FOUND (research had 0x%llX)", s.name, static_cast<unsigned long long>(s.seed_rva));
+      char now[160];
+      describe_seed(s, text, now, sizeof(now));
+      logf("sites: %-48s  NOT FOUND (research had 0x%llX%s)", s.name, static_cast<unsigned long long>(s.seed_rva), now);
     } else {
       char extra[128] = {};
       if (hits.size() > 1) {
@@ -1175,13 +1294,17 @@ void derive() {
     }
   }
   // The Automap key asks the automap panel's UI var after toggling it: `mov ecx, imm32` then the getter
-  // (`movsxd rax, ecx; lea rcx, [rip+vars]; movzx eax, byte [rax+rcx]`).
+  // (`movsxd rax, ecx; lea rcx, [rip+vars]; movzx eax, byte [rax+rcx]`). Another plugin may hook the getter
+  // (RuffnecKk's Remote Stash does): its jump covers the first five bytes, and the lea's operand is after them. The
+  // vars read so are taken only when the panel gate below reads the same ones.
   g_automap_panel = 0;
   if (const uintptr_t f = address(kAutomapKey)) {
     int32_t panel = 0;
     const uintptr_t getter = call_at(f + 0x2D);
     const uintptr_t lea = getter ? find_in(getter, 0x10, "48 63 C1 48 8D 0D ?? ?? ?? ?? 0F B6 04 08 C3") : 0;
-    if (lea == getter && lea && mem::read_safe(f + 0x29, &panel) && panel > 0 && panel < 0x40) {
+    const uintptr_t hook = getter && lea != getter ? hooked_to(getter) : 0;
+    const bool behind = hook && find_in(getter + kHookJump, 0x10, "0D ?? ?? ?? ?? 0F B6 04 08 C3") == getter + kHookJump;
+    if ((lea == getter || behind) && getter && mem::read_safe(f + 0x29, &panel) && panel > 0 && panel < 0x40) {
       g_derived[dUiVars] = rip_operand(getter + 3, 3, 7);
       g_automap_panel = panel;
     } else {
@@ -1197,11 +1320,26 @@ void derive() {
     const uintptr_t vars = gate ? find_in(gate, 0x60, "48 8D 3D ?? ?? ?? ??") : 0;
     const uintptr_t walk = gate ? find_in(gate, 0x600, "48 8D 35 ?? ?? ?? ?? 80 3F 00 74 ?? 48 8B 0E 42 8B 04 B1") : 0;
     const uintptr_t next = walk ? find_in(walk, 0x80, "FF C3 48 FF C7 48 83 C6 08 83 FB 20 72") : 0;
-    if (vars && next && rip_operand(vars, 3, 7) == g_derived[dUiVars] && g_automap_panel < 0x20)
-      g_derived[dPanelRules] = rip_operand(walk, 3, 7);
-    else if (g_automap_panel)
+    const bool confirmed = vars && next && rip_operand(vars, 3, 7) == g_derived[dUiVars] && g_automap_panel < 0x20;
+    if (confirmed) g_derived[dPanelRules] = rip_operand(walk, 3, 7);
+    if (behind && g_automap_panel) {
+      char who[96] = {};
+      describe_hook(hook, who, sizeof(who));
+      if (confirmed) {
+        logf("sites: the Automap key's UI var getter is hooked (a jump to %s): its UI vars read past the jump, as the "
+             "panel gate reads them",
+             who);
+      } else {
+        g_derived[dUiVars] = 0;
+        g_automap_panel = 0;
+        log_warn("sites: the Automap key's UI var getter is hooked (a jump to %s) and the panel gate does not read the "
+                 "UI vars found past the jump - the automap is not kept between games",
+                 who);
+      }
+    } else if (!confirmed && g_automap_panel) {
       log_warn("sites: the automap's toggle does not ask the panel gate the way expected - what the game closes the "
                "automap for (its cinematics) is taken for the player's doing");
+    }
   }
   if (const uintptr_t at = address(kKeyActionSelect)) g_derived[dKeyActions] = rip_operand(at + 5, 3, 7);
   // All areas terrorized. A Worldstone Shard's use asks whether the game has terror zones, picks its act's manual
@@ -1520,6 +1658,48 @@ void derive() {
                                        : "the client's trip through a portal is not decided the way expected");
     }
   }
+  // Taking an item off the ground: the item expiry's calls on its item, the removal notice and the collision footprint
+  // (the routines found above), then the room unlink (the call the site is). The unlink is the routine that call
+  // names: the game's own, or under D2RLoader 1.4 a stub of the loader's section that jumps to its own version of the
+  // room lists (D2RCore's RemoveUnitFromRoom), where it sends every call of the game's (the game's is int3 there).
+  if (const uintptr_t unlink = address(kRoomUnlinkCall)) {
+    const uintptr_t to = call_at(unlink);
+    if (to && address(kRoomRemovedUnit) && call_at(unlink - 16) == address(kRoomRemovedUnit) &&
+        address(kUnitFreeCollision) && call_at(unlink - 8) == address(kUnitFreeCollision)) {
+      g_derived[dRoomUnlink] = to;
+      char what[160];
+      describe_code(to, what, sizeof(what));
+      logf("sites: the item expiry's room unlink is 0x%llX (%s%s)", static_cast<unsigned long long>(to - g_base),
+           !std::strncmp(what, "a jump", 6) ? "the loader's own: " : "the game's own",
+           !std::strncmp(what, "a jump", 6) ? what : "");
+    } else {
+      log_warn("sites: the item expiry does not take an item off its room the way expected");
+    }
+  }
+  // Spending points as the server's handlers do. After its attribute points the handler works the player's items out
+  // again with the routine the reset calls after its reset of the base stats (its third call: the game in rbx, the
+  // player in rdi, 0 and 0, in the reset's signature), a `mov r8d, r9d` and a jump to the work, as the cube's item
+  // handover and the requirement test know it. The skill handler asks the player's own skill (owner -1) and its
+  // level without bonuses for the skill's most points: the two routines the skill point calls for its cost, in its
+  // signature (under D2RCore the level's entry is a jump to its own version, which every caller takes).
+  if (const uintptr_t reset = address(kResetStatsAndSkills)) {
+    const uintptr_t refresh = call_at(reset + 0x2C);
+    if (refresh && find_in(refresh, 4, "45 8B C1 E9") == refresh)
+      g_derived[dItemsRefresh] = refresh;
+    else
+      log_warn("sites: the reset does not work the items out again the way expected - presets spend no attribute "
+               "points");
+  }
+  if (const uintptr_t point = address(kSpendSkillPoint)) {
+    g_derived[dUnitSkill] = call_at(point + 0x4D);
+    g_derived[dSkillLevel] = call_at(point + 0x64);
+  }
+  if (g_derived[dItemsRefresh] || g_derived[dUnitSkill])
+    logf("sites: points spent as the handlers spend them: the items worked out again 0x%llX, the player's skill "
+         "0x%llX, a skill's level 0x%llX",
+         static_cast<unsigned long long>(g_derived[dItemsRefresh] ? g_derived[dItemsRefresh] - g_base : 0),
+         static_cast<unsigned long long>(g_derived[dUnitSkill] ? g_derived[dUnitSkill] - g_base : 0),
+         static_cast<unsigned long long>(g_derived[dSkillLevel] ? g_derived[dSkillLevel] - g_base : 0));
   // A death's wake. The handler asks for the player's mode (`cmp eax, imm8` after its first call past the size
   // test: the dead mode) and, once the player is whole again, moves it to its act's town with the move to a level
   // (the act's town in eax from the call before, `xor r9d, r9d` for the spot: 0; the player in r13, the game in
@@ -1712,8 +1892,13 @@ void derive() {
                           giver_free == free_item && call_at(free_item + 0x13) == room;
     const bool consume_ok =
         consume && call_at(consume + 0x4A) == item_notice && call_at(consume + 0x5A) == free_item;
-    if (calls_ok && consume_ok) {
-      c.ingredient_free = consume + 0x5F;
+    // The transmute's call of the product routine: the one the hook takes in its place (nothing else of the game's
+    // calls it but a debug command).
+    const uintptr_t transmute = address(kCubeTransmuteCall);
+    const bool transmute_ok = transmute && products && call_at(transmute) == products;
+    if (calls_ok && consume_ok && transmute_ok) {
+      c.products_call = transmute;
+      c.ingredient_call = consume + 0x5A;
       c.known = true;
       if (!g_derived[dGetInventory]) g_derived[dGetInventory] = inventory;
       // Clear Sockets: its free must be the socket contents' free (which frees what is in the item's inventory,
@@ -1731,7 +1916,7 @@ void derive() {
           kept == keep && call_at(kept + 0x46) == c.item_page && call_at(kept + 0x50) == c.unit_x &&
           call_at(kept + 0x5A) == c.unit_y && call_at(kept + 0x64) == c.item_body &&
           call_at(kept + 0x71) == c.unit_mode && call_at(kept + 3) && call_at(kept + 0x24)) {
-        c.sockets_free = unsocket + 0x20;
+        c.sockets_call = unsocket + 0x1B;
         c.first_item = call_at(kept + 3);
         c.take_out = call_at(kept + 0x24);
       } else {
@@ -1740,8 +1925,9 @@ void derive() {
       }
       g_cube = c;
     } else if (give || products) {
-      log_warn("sites: %s", !calls_ok ? "the quest reward giver does not hand an item over the way expected"
-                                      : "the cube's product routine does not free its ingredients the way expected");
+      log_warn("sites: %s", !calls_ok     ? "the quest reward giver does not hand an item over the way expected"
+                            : !consume_ok ? "the cube's product routine does not free its ingredients the way expected"
+                                          : "the transmute does not call the cube's product routine the way expected");
     }
   }
   // The Chronicle. A player's is its data plus the accessor's `add rax, imm32`. The find takes the kind's map: kind
@@ -1836,7 +2022,7 @@ void derive() {
     const bool updated_ok = updated && call_at(updated + 0x27) == notice;
     const bool giver_ok = !g_cube.known || g_cube.item_notice == notice;
     if (flag_ok && told_ok && updated_ok && giver_ok) {
-      g_identify.pickup_notice = told + 0x64;
+      g_identify.pickup_call = told + 0x5F;
       g_identify.identified = tested;
       g_identify.known = true;
     } else if (notice || pickup || identify) {
@@ -2910,11 +3096,13 @@ void derive() {
        g_npc.sockets, g_npc.personalize, g_npc.quest_at, g_npc.quest_max, g_npc.pending_flag, g_npc.menu_row_size,
        static_cast<unsigned long long>(g_npc.menu_rows ? g_npc.menu_rows - g_base : 0));
   const auto rva_of = [](uintptr_t a) { return static_cast<unsigned long long>(a ? a - g_base : 0); };
-  logf("sites: %-28s %sthe ingredient free returns to 0x%llX, Clear Sockets' to %s0x%llX; an item handed over: grid "
+  logf("sites: %-28s %sthe calls hooked: the transmute's of the product routine 0x%llX, the product routine's of the "
+       "item free 0x%llX and Clear Sockets' %s0x%llX; an item handed over: grid "
        "0x%llX, spot 0x%llX, move 0x%llX, notice 0x%llX, charm 0x%llX, refresh 0x%llX; at the feet: place 0x%llX, "
        "spot 0x%llX, put 0x%llX; socket contents kept: first 0x%llX, taken out 0x%llX",
-       "cube ingredients", g_cube.known ? "" : "not derived ", rva_of(g_cube.ingredient_free),
-       g_cube.sockets_free ? "" : "(not derived) ", rva_of(g_cube.sockets_free), rva_of(g_cube.page_grid),
+       "cube ingredients", g_cube.known ? "" : "not derived ", rva_of(g_cube.products_call),
+       rva_of(g_cube.ingredient_call), g_cube.sockets_call ? "" : "(not derived) ", rva_of(g_cube.sockets_call),
+       rva_of(g_cube.page_grid),
        rva_of(g_cube.grid_spot), rva_of(g_cube.inventory_move), rva_of(g_cube.item_notice),
        rva_of(g_cube.charm_counts), rva_of(g_cube.refresh_items), rva_of(g_cube.unit_coords),
        rva_of(g_cube.ground_spot), rva_of(g_cube.ground_put), rva_of(g_cube.first_item), rva_of(g_cube.take_out));
@@ -2926,9 +3114,9 @@ void derive() {
        rva_of(g_chronicle.unique_list), rva_of(g_chronicle.unique_count), rva_of(g_chronicle.unique_total),
        rva_of(g_chronicle.set_list), rva_of(g_chronicle.set_count), rva_of(g_chronicle.set_total),
        g_chronicle.set_entry);
-  logf("sites: %-28s %sthe pick-up's notice of the item's new place returns to 0x%llX; the identify routine tests "
-       "and sets item flag 0x%X and tells the clients with the same notice",
-       "identify on pickup", g_identify.known ? "" : "not derived ", rva_of(g_identify.pickup_notice),
+  logf("sites: %-28s %sthe pick-up's call of the notice of the item's new place at 0x%llX (hooked: the call); the "
+       "identify routine tests and sets item flag 0x%X and tells the clients with the same notice",
+       "identify on pickup", g_identify.known ? "" : "not derived ", rva_of(g_identify.pickup_call),
        g_identify.identified);
   logf("sites: %-28s %s", "enemy test",
        g_enemy_checked ? "its two entry stubs jump to it, and the AI's own two enemy checks end in a jump to the first"

@@ -1226,8 +1226,8 @@ void draw_panel() {
                     "here and your portals lead there instead, whatever act you read them in; the portal that "
                     "stands in that town takes you back to where you read it. Only a town your character has the "
                     "waypoint of: for another the portal leads where the game has it lead. After a death you "
-                    "still wake in the town of the act you died in: the game's wake routine was not found in this "
-                    "version of the game.");
+                    "still wake in the town of the act you died in: the game's wake routine was not found "
+                    "(D2RLoader 1.4 runs its own in its place).");
       }
     }
   }

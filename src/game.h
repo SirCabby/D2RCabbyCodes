@@ -221,13 +221,21 @@ int skill_base_level(Unit* u, int skill_id);  // 0 when the unit has no such ski
 
 // The game's own routines for a character's points (server thread, inside the tick). The reset is
 // the Token of Absolution's: every skill point and attribute point spent comes back. The spenders
-// are the server's handlers for the client's requests, with every check the game makes (class,
-// prerequisites, required level, the most points a skill takes, points left).
+// do what the server's handlers of the client's requests do (the game's, or D2RLoader 1.4's own,
+// which call the same routines): a point at a time, until the game refuses one or `points` went in,
+// and the number spent comes back. An attribute point is the game's to refuse (none left); once one
+// went in, the player's items are worked out again. Before each skill point the handler's tests:
+// the skill's class, the player's level and the skill's prerequisites, its requirements, and while
+// the player has the skill, its points under the most it takes (`max_points`: the skill's row,
+// which the handler reads where the caller can read it, through the loader's tables); once one went
+// in, the skills are worked out again and sent to the client.
 bool has_respec();
 bool respec(void* game, Unit* player);
-bool has_spenders();
-void spend_stat_points(void* game, Unit* player, int stat, int points);    // stat 0..3
-void spend_skill_points(void* game, Unit* player, int skill, int points);
+bool has_stat_spender();
+bool has_skill_spender();
+bool has_spenders();  // both
+int spend_stat_points(void* game, Unit* player, int stat, int points);  // stat 0..3
+int spend_skill_points(void* game, Unit* player, int skill, int points, int max_points);
 
 // The antidote potion's cure (server thread, inside the tick): every stat list the state has on the
 // unit (64 a call at most) is taken off and freed - the unlink runs the list's end callback, which turns

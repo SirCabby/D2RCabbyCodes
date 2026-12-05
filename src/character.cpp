@@ -9,6 +9,7 @@
 #include "cheats.h"
 #include "game.h"
 #include "log.h"
+#include "mem.h"
 #include "watchdog.h"
 
 namespace d2rcc::character {
@@ -21,6 +22,9 @@ constexpr size_t kMaxOwnSkills = 256;
 constexpr int kSpendPasses = 12;
 constexpr wchar_t kFileName[] = L"cabbycodes.presets.txt";
 
+const D2RL::PluginContext* g_ctx = nullptr;
+const D2RL::DataTableService* g_tables = nullptr;
+volatile LONG g_row_warned = 0;
 CRITICAL_SECTION g_cs;
 bool g_cs_ready = false;
 std::wstring g_path;
@@ -134,6 +138,31 @@ void do_save(Unit* player, const std::string& name) {
          p.skills.size());
 }
 
+// The most points the skill takes, from its row of the bank's Skills table (server thread); 0 when the skill has no row
+// there (an id past the table's end: the handler spends nothing then) or the row is not laid out as expected.
+int skill_max_points(uint8_t bank, int skill) {
+  using namespace D2RL::DataTables;
+  if (!has_tables() || !bank || skill < 0) return 0;
+  RowView row{};
+  row.structSize = RowViewSize;
+  if (g_tables->getRow(g_ctx, static_cast<Bank>(bank), TableId::Skills, static_cast<uint32_t>(skill), &row) !=
+          Result::Success ||
+      !row.row)
+    return 0;
+  const uintptr_t at = reinterpret_cast<uintptr_t>(row.row);
+  uint16_t id = 0;
+  int16_t most = 0;
+  if (row.rowSize != kSkillsRowSize || !mem::read_safe(at, &id) || id != skill ||
+      !mem::read_safe(at + kSkillsMaxLevel, &most)) {
+    if (log_once(&g_row_warned, LogLevel::kWarning))
+      log_warn("character: skill %d's row (%u bytes, id %u) is not laid out as expected - presets spend no points in "
+               "it",
+               skill, row.rowSize, id);
+    return 0;
+  }
+  return most_points(most);
+}
+
 // True when the character was reset (whatever the points then allowed).
 bool do_load(void* game, Unit* player, const presets::Preset& p) {
   const int cls = static_cast<int>(game::unit_class(player));
@@ -162,15 +191,19 @@ bool do_load(void* game, Unit* player, const presets::Preset& p) {
     attrs_short += need - (game::get_base_stat(player, w.stat) - have);
   }
   // Skills: pass after pass, each spending what the skills learnt so far allow (prerequisites,
-  // required levels); the game's handler checks every point.
+  // required levels); the handler's tests check every point, the most a skill takes read once.
+  const uint8_t bank = game::game_bank(game);
+  std::vector<int> most(p.skills.size());
+  for (size_t i = 0; i < p.skills.size(); ++i) most[i] = skill_max_points(bank, p.skills[i].id);
   for (int pass = 0; pass < kSpendPasses; ++pass) {
     bool progress = false;
-    for (const presets::Skill& s : p.skills) {
+    for (size_t i = 0; i < p.skills.size(); ++i) {
+      const presets::Skill& s = p.skills[i];
       const int have = game::skill_base_level(player, s.id);
       const int left = skill_points(player);
       if (left <= 0) break;
       if (have >= s.points) continue;
-      game::spend_skill_points(game, player, s.id, s.points - have < left ? s.points - have : left);
+      game::spend_skill_points(game, player, s.id, s.points - have < left ? s.points - have : left, most[i]);
       if (game::skill_base_level(player, s.id) > have) progress = true;
     }
     if (!progress) break;
@@ -191,6 +224,13 @@ bool do_load(void* game, Unit* player, const presets::Preset& p) {
 }
 
 }  // namespace
+
+void set_services(const D2RL::PluginContext* ctx, const D2RL::DataTableService* tables) {
+  g_ctx = ctx;
+  g_tables = tables;
+}
+
+bool has_tables() { return g_tables && g_tables->getRow; }
 
 void set_config_dir(const char* utf8_dir) {
   if (!g_cs_ready) {

@@ -83,7 +83,7 @@ thread under Proton), the server's frames (the tick, 25 a second) and the plugin
   automap's layer, a sprite draw each; nothing when the automap is not drawn or the four are off. The server reads the
   items on the ground of the character's area when the drop core's hook says something dropped (once a server frame at
   the most: a walk of the area's built rooms' units), when an area is entered and when a switch changes; a pick-up is
-  the item notice's event. Nothing looks at a chest or an item every frame for whether it was opened or picked up. A
+  the event of the pick-up's call of the item notice. Nothing looks at a chest or an item every frame for whether it was opened or picked up. A
   picked-up item is held off the map until the client has it off its ground: a hash lookup of the client's unit at each
   draw, for a frame or two after a pick-up (nothing while none was picked up).
 - The map's marks checked against what the game has (2026-11-09; perf's "map marks checked"): once a second in the

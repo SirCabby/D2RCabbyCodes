@@ -77,11 +77,11 @@ checklist. This file is read at every start: it keeps only what every change nee
   the tick writes one byte of the game's own NPC table (the quest of the NPC's record), put back when the switch
   goes off or the plugin unloads, as god mode sets the game's no-damage switch. Infinite cube ingredients (approved
   2026-09-29) moves the items a transmute gave up into the inventory or onto the ground only through the game's own
-  routines, inside the hook on the cube's product routine, on the server thread that runs it. Auto potions (approved
-  2026-11-07) drink through the server's handler of the client's use request, handed the request the client's belt
-  routine would send, on the server thread (the tick, and the damage hook for a lethal hit: before a melee hit lands,
-  at any other's end once the game's own code is through, where life is set as exit before death sets it; approved
-  2026-11-12), and play the drink sound with the game's sound routine from the UI pump.
+  routines, inside the hook on the transmute's call of the cube's product routine, on the server thread that runs it.
+  Auto potions (approved 2026-11-07) drink through the server's handler of the client's use request, handed the request
+  the client's belt routine would send, on the server thread (the tick, and the damage hook for a lethal hit: before a
+  melee hit lands, at any other's end once the game's own code is through, where life is set as exit before death sets
+  it; approved 2026-11-12), and play the drink sound with the game's sound routine from the UI pump.
 - **New game calls or hooks need Joshua's approval** before they go in. What he has approved so far, in the order it
   came (what was asked, what he chose, and what each may hook, call and write: nothing beyond it is approved), is in
   `notes/approvals.md`: read it before a hook or a call of the game's goes in or changes, and add each new approval
@@ -134,8 +134,10 @@ src/hooks_game.*      the loader-tracked hooks: tick, damage (multiplier, pets, 
                       rare and crafted affix steps, the affix picker and
                       the automatic affix picker (loot), item creation (the unit seed), the two curse steps, the vendor payment, a town
                       portal's cast, town end and use, a death's wake, the client's portal trip, the client's NPC
-                      menu, the cube's product routine, the item free and the socket contents' free, the protected-
-                      stat test (god mode), the item notice (identify on pickup; a pick-up for the map's items), the
+                      menu, the transmute's call of the cube's product routine and that routine's calls of the item
+                      free and the socket contents' free (calls, not routines: callsite.h), the protected-stat test
+                      (god mode), the pick-up's call of the item notice (identify on pickup; a pick-up for the map's
+                      items), the
                       AI dispatcher, the enemy test
                       and the kept target's getter (passive pets), the killself timer (permanent revives), the
                       automap's marker decision (enemies, chests and items on the map), the requirement test (ignore item
@@ -197,13 +199,18 @@ src/npcservice.*      imbues, sockets and personalizing without their quests: th
                       while the switch is on (the tick), the service put in its menu by the game's own routine (the
                       hook on the client's menu opener, UI thread); the rule is in the header
                       (tests/test_npcservice.cpp)
-src/cube.*            infinite cube ingredients: a transmute marked (the product routine's hook), the ingredients it
-                      uses up and Clear Sockets' socket contents kept from their frees, then handed back to the
+src/callsite.h        a hook on one of the game's call instructions, not on the routine it calls (the loader's hook
+                      over the call's five bytes): the thunk that enters the impl as the routine would be; where other
+                      plugins hook the routine's entry (the cube's three calls, the pick-up's notice)
+src/cube.*            infinite cube ingredients: a transmute marked (the hook on the transmute's call of the product
+                      routine), the ingredients it uses up and Clear Sockets' socket contents kept from its frees of
+                      them (the hooks on those calls), then handed back to the
                       inventory, or at the feet, the way the quest reward giver hands an item over (game.cpp); what is
                       kept and the order it goes back in are in the header (tests/test_cube.cpp)
 src/autoid.*          identify on pickup: the item the pick-up routine has just moved identified by the game's own
-                      routine, before or after the pick-up's notice to the clients (the hook on the item notice,
-                      server thread); when, by where the item went, is in the header (tests/test_autoid.cpp)
+                      routine, before or after the pick-up's notice to the clients (the hook on the pick-up's call of
+                      the item notice, server thread); when, by where the item went, is in the header
+                      (tests/test_autoid.cpp)
 src/passive.*         passive mercenary and minions: the thread marked for the length of a passive pet's AI tick (the
                       hook on the AI dispatcher, server thread), and while it is, no unit is an enemy (the enemy test's
                       hook) and no target is kept on the monster (the kept target getter's); which pets, and the
@@ -268,8 +275,10 @@ src/remember.*        the automap and the two Show Items keys kept between games
                       a button or a panel says so), put back at a load by pressing the keys through the key-action
                       table (UI thread, no hook); what a cinematic of the game's does to the automap not recorded,
                       and undone once it is over
-src/character.*       respec and skill/attribute presets: requests from the panel, carried out by the tick, the
-                      presets file (cabbycodes.presets.txt beside the settings) written by the watchdog
+src/character.*       respec and skill/attribute presets: requests from the panel, carried out by the tick (points
+                      spent a point at a time as the server's handlers spend them, a skill's most points from its
+                      Skills row through the loader; tests/test_presets.cpp), the presets file
+                      (cabbycodes.presets.txt beside the settings) written by the watchdog
 src/presets.*         the presets file format (text in, text out; tests/test_presets.cpp)
 src/config.*          TOML read/rewrite of [cabbycodes]
 src/overlay.*         ImGui panel, window subclass, visibility rule (pause menu / F7)
@@ -357,6 +366,23 @@ Launch: `scripts/d2r-loader.sh` (umu-run, Battle.net prefix, Proton verb `run`),
   with the others there are no badges and no question. A save writes a new one after the .d2s is closed
   (CloseD2sFileWithEnvironment 0x82D040), its history taken from the one that is there when that one's seal holds
   (0x4F3E40), whatever .d2s it names. A .d2s changed by hand is therefore status 2 until the next save.
+- D2RLoader 1.4.0-beta (2026-12-02; reproduced 2026-12-05 after a user's log, in a test folder beside the game: the
+  zip's files, links to the game's, `GAME_DIR=<folder> scripts/d2r-loader.sh`, the DEV build's dump): ABI 5, takes
+  plugins of ABI 2 to 4. It runs its own versions of more of the game, and fills the game's with int3 (229 runs, 206
+  KiB): the room unit lists (0x38EFE0 among them: D2RCore's exports AddUnitToRoom, RemoveUnitFromRoom, SortRoomUnits)
+  and all 99 client command handlers of the packet table 0x1D2A790 (0x4B3C70.., 0x4B6160..0x4BDC10, ...), whose
+  entries now name stubs of its section (`jmp [rip+slot]`, 0x3E2C304 on); the game's dispatcher is gone (nothing reads
+  the table: D2RCore's DispatchServerPacket 0xA16AA0 runs its own table). Every live call of a routine it took is sent
+  to such a stub (3,532 rel32 changed; the item expiry's unlink call 0x44180B now calls 0x3E2BF7A). What the plugin
+  calls or hooks besides is still reached (its callers kept; the use-item and NPC service workers 0x4F40C0 / 0x4FC230,
+  the pick-up 0x471950 and the transmute 0x4F2490 among the 3,299 game routines D2RCore's records name), and none of
+  them calls into the int3. The plugin's v1.6.1 log under it: the room unlink, both point spenders and the wake NOT
+  FOUND, "ground item removal MISSING" (Loot filter drops and Extra drops greyed). From 2026-12-05 the unlink is the
+  routine the item expiry's call names, and presets spend points through the routines the handlers call for each
+  point, under every loader (the loader's own handlers call the same ones; the record: spend points); the wake has no
+  live game routine there and is left to the loader (a NOT FOUND line shows the bytes at the research RVA: "int3: the
+  loader runs its own version"). The user's build string
+  was '3.3.94995' (?); with this install 1.4.0 says '3.3.0' (93847), as 1.3.1 does.
 - Under Proton the `waitforexitandrun` verb waits for the prefix's wineserver (Battle.net) forever; use `run`.
 - A log line takes the loader about 5 ms (2,458 lines of a run: 7 gaps under 5 ms, most 5 to 9; again 2026-09-28:
   1,891 pairs of lines, none closer than 4 ms, half of them 8 or more): nothing that is timed may count it
@@ -370,7 +396,13 @@ Launch: `scripts/d2r-loader.sh` (umu-run, Battle.net prefix, Proton verb `run`),
   0x47F2A0) memcmps a guarded copy of the live bytes: any hook makes a check over an entry fail. What other plugins
   hook first is therefore found (sites.cpp `behind_a_hook`) but never hooked here; D2R Reimagined 3.1.0's bundle (36
   plugins, read 2026-11-03): Pyre's loot filter 0xD76E0, Controller QOL Updates 0xC66A0 / 0xC6E90, Gem Bag UI's check
-  over 0x535F60 (see Rules).
+  over 0x535F60. Where the plugin needs a routine the game calls from everywhere and other plugins take (the item free
+  0x43EC10: RuffnecKk's Remote Stash; the cube's product routine 0x5269C0: yinyin's Cube Output Quantity; the item
+  notice 0x535F60: Gem Bag UI's check), it hooks the game's own call of it where a switch acts (`src/callsite.h`, from
+  2026-12-04): InstallInlineHook asks for no routine's entry, and over a `call rel32` MinHook's trampoline carries the
+  call as an absolute one; the impl calls the routine at its entry, through whatever hook is there. Remote Stash also
+  hooks the UI var getter 0xCE500 and the panels' open 0xCD7C0 and close 0xC7D30: the Automap key's vars are read past
+  the jump (sites.cpp).
 
 ## Tools (scratchpad `re/` holds the dump, the fixed PE and a Ghidra project `D2Rq`)
 

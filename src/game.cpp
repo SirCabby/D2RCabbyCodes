@@ -28,7 +28,13 @@ using FreeUnitFn = void(__fastcall*)(void* game, Unit* unit) noexcept;
 using ManagerFn = void*(__fastcall*)() noexcept;
 using ShownFn = bool(__fastcall*)(void* manager, Unit* item) noexcept;
 using RespecFn = bool(__fastcall*)(void* game, Unit* player) noexcept;  // `mov al, 1`: only al is set
-using PacketHandlerFn = void(__fastcall*)(void* game, Unit* player, const uint8_t* packet, int32_t size) noexcept;
+// What the server's handlers of the client's requests to spend points call for each point (sites.h).
+using SpendStatFn = int32_t(__fastcall*)(Unit* player, int32_t stat) noexcept;
+using SpendSkillFn = int32_t(__fastcall*)(uint8_t bank, Unit* player, int32_t skill) noexcept;
+using SkillTestFn = int32_t(__fastcall*)(Unit* player, int32_t skill) noexcept;
+using UnitSkillFn = void*(__fastcall*)(Unit* unit, int32_t skill, int32_t owner) noexcept;
+using SkillLevelFn = int32_t(__fastcall*)(Unit* unit, void* skill, int32_t bonuses, int32_t a4) noexcept;
+using SkillsRefreshFn = void(__fastcall*)(Unit* player) noexcept;
 using StatListByStateFn = void*(__fastcall*)(Unit* unit, int32_t state) noexcept;
 using UnlinkStatListFn = void(__fastcall*)(Unit* unit, void* list) noexcept;
 using FreeStatListFn = void(__fastcall*)(uint32_t dataCtx, void* list) noexcept;
@@ -145,8 +151,14 @@ FreeUnitFn g_free_unit = nullptr;
 ManagerFn g_lf_manager = nullptr;
 ShownFn g_lf_shown = nullptr;
 RespecFn g_respec = nullptr;
-PacketHandlerFn g_spend_stats = nullptr;
-PacketHandlerFn g_spend_skills = nullptr;
+SpendStatFn g_spend_stat = nullptr;
+SpendSkillFn g_spend_skill = nullptr;
+SkillTestFn g_skill_class = nullptr;
+SkillTestFn g_skill_prereqs = nullptr;
+SkillTestFn g_skill_reqs = nullptr;
+UnitSkillFn g_unit_skill = nullptr;
+SkillLevelFn g_skill_level = nullptr;
+SkillsRefreshFn g_skills_refresh = nullptr;
 StatListByStateFn g_list_by_state = nullptr;
 UnlinkStatListFn g_unlink_list = nullptr;
 FreeStatListFn g_free_list = nullptr;
@@ -191,6 +203,7 @@ PetTypeFn g_pet_type = nullptr;
 RestrictedFn g_restricted = nullptr;
 PetOfTypeFn g_pet_of_type = nullptr;
 RefreshItemsFn g_items_refresh = nullptr;  // the same routine as g_refresh_items, bound by what the requirements read
+RefreshItemsFn g_points_refresh = nullptr;  // ... bound by the reset's call of it: after attribute points
 MapPutTileFn g_map_put_tile = nullptr;
 MapInsertFn g_map_insert = nullptr;
 MapPointFn g_map_point = nullptr;
@@ -392,13 +405,20 @@ bool bind() {
   g_get_room = at<GetRoomFn>(sites::kUnitGetRoom);
   g_room_removed = at<RoomRemovedFn>(sites::kRoomRemovedUnit);
   g_free_collision = at<UnitFn>(sites::kUnitFreeCollision);
-  g_room_unlink = at<UnitFn>(sites::kRoomUnlinkUnit);
+  g_room_unlink = reinterpret_cast<UnitFn>(sites::derived(sites::dRoomUnlink));  // the routine the item expiry calls
   g_free_unit = at<FreeUnitFn>(sites::kFreeUnit);
   g_lf_manager = reinterpret_cast<ManagerFn>(sites::derived(sites::dLootFilterManager));
   g_lf_shown = at<ShownFn>(sites::kLootFilterShown);
   g_respec = at<RespecFn>(sites::kResetStatsAndSkills);
-  g_spend_stats = at<PacketHandlerFn>(sites::kAllocateStatPoints);
-  g_spend_skills = at<PacketHandlerFn>(sites::kAllocateSkillPoints);
+  g_spend_stat = at<SpendStatFn>(sites::kSpendStatPoint);
+  g_points_refresh = reinterpret_cast<RefreshItemsFn>(sites::derived(sites::dItemsRefresh));
+  g_spend_skill = at<SpendSkillFn>(sites::kSpendSkillPoint);
+  g_skill_class = at<SkillTestFn>(sites::kSkillClassTest);
+  g_skill_prereqs = at<SkillTestFn>(sites::kSkillPrereqTest);
+  g_skill_reqs = at<SkillTestFn>(sites::kSkillReqTest);
+  g_unit_skill = g_spend_skill ? reinterpret_cast<UnitSkillFn>(sites::derived(sites::dUnitSkill)) : nullptr;
+  g_skill_level = g_spend_skill ? reinterpret_cast<SkillLevelFn>(sites::derived(sites::dSkillLevel)) : nullptr;
+  g_skills_refresh = at<SkillsRefreshFn>(sites::kSkillsRefresh);
   g_list_by_state = reinterpret_cast<StatListByStateFn>(sites::derived(sites::dStatListByState));
   g_unlink_list = reinterpret_cast<UnlinkStatListFn>(sites::derived(sites::dUnlinkStatList));
   g_free_list = reinterpret_cast<FreeStatListFn>(sites::derived(sites::dFreeStatList));
@@ -440,8 +460,8 @@ bool bind() {
     g_unit_coords = known ? reinterpret_cast<UnitCoordsFn>(c.unit_coords) : nullptr;
     g_ground_spot = known ? reinterpret_cast<GroundSpotFn>(c.ground_spot) : nullptr;
     g_ground_put = known ? reinterpret_cast<GroundPutFn>(c.ground_put) : nullptr;
-    g_first_item = known && c.sockets_free ? reinterpret_cast<FirstItemFn>(c.first_item) : nullptr;
-    g_take_out = known && c.sockets_free ? reinterpret_cast<TakeOutFn>(c.take_out) : nullptr;
+    g_first_item = known && c.sockets_call ? reinterpret_cast<FirstItemFn>(c.first_item) : nullptr;
+    g_take_out = known && c.sockets_call ? reinterpret_cast<TakeOutFn>(c.take_out) : nullptr;
   }
   g_identify = sites::identify_facts().known ? at<IdentifyFn>(sites::kItemIdentify) : nullptr;
   g_pet_type = sites::revive_facts().known ? at<PetTypeFn>(sites::kPetTypeOf) : nullptr;
@@ -485,7 +505,11 @@ bool bind() {
        has_item_removal() ? "bound" : "MISSING", has_loot_filter() ? "bound" : "MISSING",
        has_affix_picker() ? "bound" : "MISSING", has_affix_rows() ? "bound" : "MISSING");
   logf("game: respec %s, point spenders %s, antidote cure %s", has_respec() ? "bound" : "MISSING",
-       has_spenders() ? "bound" : "MISSING", has_cure() ? "bound" : "MISSING");
+       has_spenders()             ? "bound"
+       : has_skill_spender()      ? "MISSING (attribute points)"
+       : has_stat_spender()       ? "MISSING (skill points)"
+                                  : "MISSING",
+       has_cure() ? "bound" : "MISSING");
   logf("game: town travel %s (an act made, the move to a level, the waypoint test, an object's destination)",
        has_town_travel() ? "bound" : "MISSING");
   logf("game: item handover %s (the quest reward giver's: into the inventory, else at the feet), socket contents "
@@ -985,26 +1009,36 @@ bool respec(void* game, Unit* player) {
   return g_respec(game, player);
 }
 
-bool has_spenders() { return g_spend_stats && g_spend_skills; }
+bool has_stat_spender() { return g_spend_stat && g_points_refresh; }
 
-namespace {
-// The client's request as the handlers read it: opcode, the stat or skill id, and how many points
-// beyond the first to spend. The handlers stop at the first point the game refuses.
-void send_points(PacketHandlerFn handler, uint8_t opcode, void* game, Unit* player, int id, int points) {
-  if (!handler || !game || unit_type(player) != kPlayer || points <= 0 || id < 0 || id > 0xFFFF) return;
-  const int extra = points - 1 > 0xFFFF ? 0xFFFF : points - 1;
-  const uint8_t packet[5] = {opcode, static_cast<uint8_t>(id & 0xFF), static_cast<uint8_t>(id >> 8),
-                             static_cast<uint8_t>(extra & 0xFF), static_cast<uint8_t>(extra >> 8)};
-  handler(game, player, packet, static_cast<int32_t>(sizeof(packet)));
-}
-}  // namespace
-
-void spend_stat_points(void* game, Unit* player, int stat, int points) {
-  if (stat >= kStrength && stat <= kVitality) send_points(g_spend_stats, 0x3A, game, player, stat, points);
+bool has_skill_spender() {
+  return g_spend_skill && g_skill_class && g_skill_prereqs && g_skill_reqs && g_unit_skill && g_skill_level &&
+         g_skills_refresh;
 }
 
-void spend_skill_points(void* game, Unit* player, int skill, int points) {
-  send_points(g_spend_skills, 0x3B, game, player, skill, points);
+bool has_spenders() { return has_stat_spender() && has_skill_spender(); }
+
+int spend_stat_points(void* game, Unit* player, int stat, int points) {
+  if (!has_stat_spender() || !game || unit_type(player) != kPlayer || stat < kStrength || stat > kVitality) return 0;
+  int spent = 0;
+  while (spent < points && g_spend_stat(player, stat)) ++spent;
+  if (spent) g_points_refresh(game, player, nullptr, 0);
+  return spent;
+}
+
+int spend_skill_points(void* game, Unit* player, int skill, int points, int max_points) {
+  const uint8_t bank = game_bank(game);
+  if (!has_skill_spender() || !bank || unit_type(player) != kPlayer || skill < 0 || max_points <= 0) return 0;
+  int spent = 0;
+  while (spent < points) {
+    if (!g_skill_class(player, skill) || !g_skill_prereqs(player, skill) || !g_skill_reqs(player, skill)) break;
+    if (void* own = g_unit_skill(player, skill, -1))
+      if (g_skill_level(player, own, 0, 0) >= max_points) break;
+    if (!g_spend_skill(bank, player, skill)) break;
+    ++spent;
+  }
+  if (spent) g_skills_refresh(player);
+  return spent;
 }
 
 bool has_cure() {

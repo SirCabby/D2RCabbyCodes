@@ -15,12 +15,13 @@ struct Unit;
 // item notice, a packet with the whole item, which holds its properties only once it is identified). Gold and a stack
 // that merges into another never come to that call.
 // Under the switch, for the local player's item that is not identified, the game's identify routine (an Identify
-// scroll's and Deckard Cain's) is called around that notice; the item notice is hooked and acts only on the pick-up
-// routine's call. The identify routine sets the item's flag, counts a charm's stats where they count, tells the
-// clients, and records a unique or set item that dropped in the Chronicle. Its own update of the item is sent for an
-// item that is stored, worn or in the belt, never for one on the cursor. So an item put on the cursor is identified
-// before the pick-up's notice, which then carries it identified; any other after it, the way the quest reward giver
-// identifies an item it has just told the client of. No game data is written.
+// scroll's and Deckard Cain's) is called around that notice; the pick-up routine's call of the item notice is hooked,
+// not the notice (124 callers, and other plugins hook or check its entry: Reimagined's Gem Bag UI refuses to act
+// while its bytes are not the game's). The identify routine sets the item's flag, counts a charm's stats where they
+// count, tells the clients, and records a unique or set item that dropped in the Chronicle. Its own update of the
+// item is sent for an item that is stored, worn or in the belt, never for one on the cursor. So an item put on the
+// cursor is identified before the pick-up's notice, which then carries it identified; any other after it, the way
+// the quest reward giver identifies an item it has just told the client of. No game data is written.
 namespace d2rcc::autoid {
 
 using game::Unit;
@@ -38,17 +39,18 @@ constexpr When when(uint32_t item_flags, uint32_t identified, uint32_t mode) {
   return mode == kStored || mode == kWorn || mode == kBelt ? When::kAfter : When::kNever;
 }
 
-// The routine hooked: the item notice (game, player, item, flags, command, mode, page, body location, x | y << 16).
+// The routine whose call is hooked: the item notice (game, player, item, flags, command, mode, page, body location,
+// x | y << 16).
 using NoticeFn = void(__fastcall*)(void* game, Unit* player, Unit* item, uint32_t flags, uint32_t command,
                                    int32_t mode, uint32_t page, uint32_t body, uint32_t position) noexcept;
 
 // After sites::derive() and game::bind(): null when the switch can work, else why not.
 const char* bind();
 
-// Server thread, the hook on the item notice: the original, and for the pick-up routine's call (`from` is the call's
-// return address) the item identified before or after it.
-void notice(NoticeFn original, void* game, Unit* player, Unit* item, uint32_t flags, uint32_t command, int32_t mode,
-            uint32_t page, uint32_t body, uint32_t position, uintptr_t from);
+// Server thread, the hook on the pick-up routine's call of the item notice: `routine` (the notice, at its entry), and
+// the item identified before or after it.
+void notice(NoticeFn routine, void* game, Unit* player, Unit* item, uint32_t flags, uint32_t command, int32_t mode,
+            uint32_t page, uint32_t body, uint32_t position);
 
 // For the console (any thread).
 struct Stats {

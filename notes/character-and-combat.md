@@ -259,8 +259,20 @@ up; the UI callback does. So a save is taken by the UI pump from the client's co
 the skill list: own skills of the class, base level > 0), the tick only as a fallback (both read one flag while
 nothing waits); a respec or a load waits for
 the tick, and the panel says it happens when the menu closes (with a Cancel). Load = the reset, then attributes
-(str, dex, vit, ene up to the preset's base values) and skills through the 0x3A/0x3B handlers with synthetic
-packets, in passes until nothing more can be spent (prerequisites unlock across passes).
+(str, dex, vit, ene up to the preset's base values) and skills, in passes until nothing more can be spent
+(prerequisites unlock across passes).
+
+The points are spent as the server's handlers of the client's requests (0x3A / 0x3B) spend them, a point at a time
+through the routines they call, with the skill handler's tests before each skill point and its refreshes once a point
+went in (the record: spend points). Until 1.6.2 the plugin handed the game's handlers a request of its own making (5
+bytes: opcode, id, extra points); D2RLoader 1.4.0 fills those handlers with int3 and runs its own, so under it the
+handlers were NOT FOUND and a preset could not spend a point ("point spenders MISSING", a user's log, reproduced
+2026-12-05). The loader's handlers call the same routines in the same order, and those are live under both loaders, so
+from 2026-12-05 the plugin calls them itself, under every loader (approved that day: one way for both). The one thing
+a handler reads that the plugin reads through the loader instead is the most points a skill takes: the Skills row's
+maxlvl (+0x184; 20 for 0 or less), read once a load for each of the preset's skills (character.h; the compiled rows
+against skills.txt in tests/test_presets.cpp). A preset is spent as the game would have spent it from the skill tree:
+nothing passes a test the handler would refuse.
 
 ## Stamina
 

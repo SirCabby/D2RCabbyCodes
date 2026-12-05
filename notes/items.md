@@ -167,12 +167,14 @@ in the sockets too; the panel's Cheats section, `infinite_cube_ingredients`, the
 second pass (after its first has saved the characters) runs the product routine, which takes every item out of the
 cube, makes the products, then frees each ingredient it used up, and for Clear Sockets (3.3's cubemain has
 useitem,uns) frees what was in the sockets of the item it empties:
-- the hook on the product routine marks the transmute (a thread-local) for the local player under the switch and runs
-  the original. Inside it the item free's hook keeps an ingredient instead of freeing it when the call is the product
-  routine's (the return address, read from the routine's code), and the socket contents' hook first takes them out
-  the way the routine's own other branch ("rem", which 3.3's data never uses) takes them out and keeps them; the
-  game's free then finds the sockets empty. Every other free runs as the game has it;
-- when the original is through, each kept item goes back, the ingredients in the cube's order and then the socket
+- the hook on the transmute's call of the product routine (0x4F27BD) marks the transmute (a thread-local) for the
+  local player under the switch and calls the routine at its entry. Inside it the hook on the routine's call of the
+  item free for an ingredient it used up (0x527D0A) keeps the ingredient instead of freeing it, and the hook on its
+  Clear Sockets call of the socket contents' free (0x5270FA) first takes them out the way the routine's own other
+  branch ("rem", which 3.3's data never uses) takes them out and keeps them; the game's free then finds the sockets
+  empty. Every other free runs as the game has it, through no hook of the plugin's (until 2026-12-04 the routines
+  themselves were hooked: see The calls, not the routines, below);
+- when the routine is through, each kept item goes back, the ingredients in the cube's order and then the socket
   contents: into the inventory the way the quest reward giver hands a player an item (a free spot of page 0, the
   inventory's move, the client told as the cube tells it of its products, flags 0 and command 2, what the player's
   items give worked out again for a charm that counts there), else at the player's feet as the giver drops one,
@@ -197,6 +199,28 @@ destroyed as in the game): its signature is the whole routine, 88 bytes, and the
 expected bytes had 80 (the harness had asked with a buffer of its own). The buffer has 128 now; of the hooked
 routines no other has a signature above 80 (78 the longest).
 
+The calls, not the routines (2026-12-04). A customer's 1.6.1 log, next to RuffnecKk's Remote Stash: Infinite cube
+ingredients greyed out ("item free not hooked"), the item free's entry already a jump to
+d2rl-ruffneckk-remote-stash.dll+0xAF90 (the loader takes one hook a routine). yinyin's Cube Output Quantity hooks the
+product routine's entry the same way. Those routines are the game's, called from everywhere (the item free has 47
+callers), and any plugin may want them; the three places the switch acts are the plugin's alone. So the hooks are on
+the three call instructions (approved 2026-12-04, "All three calls"): the transmute's call of the product routine, and
+the routine's calls of the item free and the socket contents' free; each through the loader's InstallInlineHook over
+the call's five bytes (a `call rel32`, still aimed at the routine when it goes in), with a thunk as the detour
+(callsite.h: the call's return address pushed, so the impl is entered as the routine would have been, and a stack walk
+goes from it into the game) and no trampoline kept: the impl calls the routine at its entry, so another plugin's hook
+there (Remote Stash's, Cube Output Quantity's) runs as for the game's own call. No return address is read any more.
+sites.cpp finds the transmute's call by signature (its seed 0x4F27BD) and checks that it calls the product routine, and
+the routine's two calls as before. Not covered any more: the debug console's transmute (0x412AD0), and a plugin that
+calls the product routine from its own code. Checked without the game (scratchpad harness/, 2026-12-04: the plugin's
+sites.cpp, mem.cpp and callsite.h over the dump, MinHook for the loader's hooks): with stand-in hooks on the item
+free, the socket contents' free, the product routine and the item notice put in before the image is read, between the
+read and the derive, or after both, the facts were derived alike; the call hooks went in, and the game's own code run
+through each (0x527D04 -> 0x527D1B, 0x5270EA -> 0x5270FF, 0x4F27AF -> 0x4F27C4, 0x471E3D -> 0x471E6E) entered its
+impl as the routine (rsp 8 mod 16, the return address the call's), with the arguments the game set (the notice's
+nine, five of them on the stack), went on after the call with the stack balanced and the callee-saved registers kept,
+and reached the stand-in at the routine's entry; a kept ingredient made no call of the item free.
+
 ## Identify on pickup
 
 Identify on pickup (approved 2026-10-01; asked as "add a new cheat to automatically identify items on pickup"; Joshua
@@ -207,8 +231,11 @@ commands. It takes the item off the ground and puts it in the inventory grid, th
 when the request asks for it, with the inventory's own move, and its last call is the item notice, which sends the
 item's packet to the clients (the whole item, through D2RCore's SerializeItem: its properties only once it is
 identified). Gold and a stack the item merges into never come to that call.
-- the item notice is hooked. For any call but the pick-up's own (its return address, 0x471E6E, read from the
-  routine's code) the hook calls the original and nothing else: the notice has 124 callers, D2RCore's among them;
+- the pick-up routine's call of the item notice (0x471E69) is hooked, not the notice, which the hook calls at its entry
+  (from 2026-12-04; until then the notice was hooked and acted only on the call whose return address was the
+  pick-up's, 0x471E6E): the notice has 124 callers, D2RCore's among them, other plugins may hook it, and Reimagined's
+  Gem Bag UI refuses to act while its bytes are not the game's (see Infinite cube ingredients: The calls, not the
+  routines);
 - for the pick-up's call, under the switch, for the local player and an item without the identified flag (the one the
   identify routine tests, read from its code), the identify routine is called with the argument an Identify scroll
   and Cain pass (1): the flag, a charm's stats counted where they count, the clients told, unit event 6, and a drop's
@@ -221,8 +248,8 @@ identified). Gold and a stack the item merges into never come to that call.
 What is written is what identifying writes, by the game's own routine. A pick-up never puts an unidentified item on
 the body (its test asks the identified flag first), so a magic quiver goes to the inventory as in the game, identified
 there. Items already carried or stashed stay as they are (Joshua's choice: no sweep of the inventory). sites.cpp finds
-the three routines by signature, checks that the pick-up's last call and the identify routine's notice call the hooked
-routine (and that the quest reward giver's notice, read for the cube, is that one too), and reads the flag; when, by
+the three routines by signature, checks that the pick-up's last call and the identify routine's notice call the item
+notice (and that the quest reward giver's notice, read for the cube, is that one too), and reads the flag; when, by
 the item's mode, is autoid.h's (tests/test_autoid.cpp). Checked without the game (scratchpad harness/, 2026-10-01:
 the plugin's sites.cpp and mem.cpp over the dump mapped at the game's base): 105 of 106 sites usable (the unit lookup
 has its two copies), the three once each, the notice's return 0x471E6E, the flag 0x10.

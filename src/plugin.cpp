@@ -376,6 +376,7 @@ void start_pump() {
   curses::set_services(ctx, g_tables);
   hometown::set_services(ctx, g_tables);
   revive::set_services(ctx, g_tables);
+  character::set_services(ctx, g_tables);
   enemies::set_services(ctx, g_tables);
   if (ctx->QueryService(&g_strings) != D2RL::ServiceQueryResult::Success ||
       !D2RL::HasLocalizationServiceField(g_strings, D2RL::LocalizationServiceRequiredSize) || !g_strings->getStringById)

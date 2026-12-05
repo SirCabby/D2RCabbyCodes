@@ -8,7 +8,9 @@ what changed; a new feature's item goes at the end.
    name, item creation, class item skill bonuses, superior kind test, magic / rare / crafted affixes, affix picker,
    automatic affix picker, curse skill step,
    Cursed monster modifier step, vendor payment, client's portal trip, portal use, portal town end, town portal
-   cast, wake in town, client's NPC menu, item free, socket contents free, cube products, item notice, enemy test,
+   cast, wake in town, client's NPC menu, the cube's free of an ingredient, Clear Sockets' free of the socket
+   contents, the transmute's call of the cube's product routine (these three "(the call; the routine at ... is not
+   hooked)"), the pick-up's item notice (only once a switch asks for it: item 34), enemy test,
    kept target, AI dispatcher, killself timer, automap's marker decision, item requirement test, resistance of a hit,
    client's mod loop, monster mod add, monster mod test, monster mods run), "the item writer
    sends every item's real level to the client", "thread service: UI work accepted", "character: N presets in ...".
@@ -379,15 +381,19 @@ what changed; a new feature's item goes at the end.
    asks, offered 0 times; sockets (Larzuk)=1, no quest asks, offered 3 times; personalize (Anya)=0, ...". A switch
    that is greyed with a reason beside it, or a warning that begins "npc services:" or "sites: ... an NPC's item
    service ...", is a table or a routine read wrong: send the log.
-30. Infinite cube ingredients (log: "sites: cube: a recipe's products (ingredients used up) 0x5269C0 / item free (on no
-   inventory, not on the ground) 0x43EC10 / item: what is in its sockets freed 0x48FA40 / quest reward: an item handed
-   to a player 0x517530" hits=1 each, "sites: cube ingredients the ingredient free returns to 0x527D0F, Clear Sockets'
-   to 0x5270FF; an item handed over: grid 0x34A410, spot 0x3865B0, move 0x471500, notice 0x535F60, charm 0x3E2B61C,
-   refresh 0x470C90; at the feet: place 0x34A040, spot 0x43DE10, put 0x43DD00; socket contents kept: first 0x388C10,
-   taken out 0x389820", "game: item handover bound (...), socket contents take-out bound", "cube: bound (an
-   ingredient's free returns to 0x527D0F; Clear Sockets' socket contents kept too)", "hooks: item free hooked at
-   0x43EC10", "hooks: socket contents free hooked at 0x48FA40", "hooks: cube products hooked at 0x5269C0", "settings:
-   ... cube=0"). F7, Cheats, tick "Infinite cube ingredients"; open the cube and the inventory.
+30. Infinite cube ingredients (log: "sites: cube: a recipe's products (ingredients used up) 0x5269C0 / cube: the
+   transmute's call of the product routine 0x4F27BD / item free (on no inventory, not on the ground) 0x43EC10 / item:
+   what is in its sockets freed 0x48FA40 / quest reward: an item handed to a player 0x517530" hits=1 each, "sites: cube
+   ingredients the calls hooked: the transmute's of the product routine 0x4F27BD, the product routine's of the item free
+   0x527D0A and Clear Sockets' 0x5270FA; an item handed over: grid 0x34A410, spot 0x3865B0, move 0x471500, notice
+   0x535F60, charm 0x3E2B61C, refresh 0x470C90; at the feet: place 0x34A040, spot 0x43DE10, put 0x43DD00; socket
+   contents kept: first 0x388C10, taken out 0x389820", "game: item handover bound (...), socket contents take-out
+   bound", "cube: bound (the transmute's call of the product routine at 0x4F27BD, its call of the item free for an
+   ingredient at 0x527D0A; Clear Sockets' socket contents kept too)", "hooks: the cube's free of an ingredient hooked at
+   0x527D0A (the call; the routine at 0x43EC10 is not hooked)", "hooks: Clear Sockets' free of the socket contents
+   hooked at 0x5270FA (the call; the routine at 0x48FA40 is not hooked)", "hooks: the transmute's call of the cube's
+   product routine hooked at 0x4F27BD (the call; the routine at 0x5269C0 is not hooked)", "settings: ... cube=0"). F7,
+   Cheats, tick "Infinite cube ingredients"; open the cube and the inventory.
    Three runes of one kind (three El Runes): Transmute: the next rune in the cube, the three El Runes back in the
    inventory ("cube: a transmute kept 3 ingredients and 0 socket contents: 3 into the inventory, 0 at your feet, 0
    with no place anywhere (freed)", the first four). Three perfect gems and a magic small charm (the reroll): a new
@@ -422,8 +428,9 @@ what changed; a new feature's item goes at the end.
    "loot: item class N was to be superior of kind K ... and came out with ..." or "loot: the superior step asks of a
    kind ..." is a routine read wrong: send the log (after three the kind is the game's pick for the session, and the
    panel says so).
-   The cube's Clear Sockets with this build (item 30): the log must now have "hooks: socket contents free hooked at
-   0x48FA40" and no "hooks: socket contents free not resolved"; Hel, a Scroll of Town Portal and an item with gems,
+   The cube's Clear Sockets with this build (item 30): the log must now have "hooks: Clear Sockets' free of the socket
+   contents hooked at 0x5270FA (...)" (until 2026-12-04 "hooks: socket contents free hooked at 0x48FA40") and no "not
+   resolved" or "not hooked" for it; Hel, a Scroll of Town Portal and an item with gems,
    runes or jewels in its sockets give everything back, what was in the sockets too.
 32. God mode (log: "sites: stat: may not go down (the no-damage switches) 0x2F2830 hits=1", "sites: the protected-stat
    test reads the players' no-damage switch 0x2AA6200 and the monsters' 0x2AA6201", "hooks: protected-stat test
@@ -466,14 +473,16 @@ what changed; a new feature's item goes at the end.
    does not read as expected, counts the game does not keep) or "loot: item class ... (row R) and came out with ...
    (row S)" is a layout or a step read wrong: send the log.
 34. Identify on pickup (log: "sites: item notice (the clients told where an item went) 0x535F60 / item picked up from
-   the ground 0x471950 / item identified 0x46E8C0" hits=1 each, "sites: identify on pickup the pick-up's notice of
-   the item's new place returns to 0x471E6E; the identify routine tests and sets item flag 0x10 ...", "game: item
+   the ground 0x471950 / item identified 0x46E8C0" hits=1 each, "sites: identify on pickup the pick-up's call of
+   the notice of the item's new place at 0x471E69 (hooked: the call); the identify routine tests and sets item flag 0x10
+   ...", "game: item
    handover bound (...), socket contents take-out bound, identify bound", "identify on pickup: bound (the pick-up's
-   notice returns to 0x471E6E; identified is item flag 0x10)", with the switch and the map's item switches off "hooks:
-   the item notice is hooked only once identify on pickup or the map's unique, set or rune items are switched on ...",
-   "settings: ... autoid=0"). F7, Cheats, tick "Identify items on pickup" (under Infinite identify): at once "hooks:
-   item notice hooked at 0x535F60" and "hooks: the item notice is hooked now that identify on pickup is on (...)". Kill until magic, rare, set
-   and unique items drop (on the ground they show their bases' names, as in the game). Pick one up: in the inventory
+   call of the item notice at 0x471E69; identified is item flag 0x10)", with the switch and the map's item switches off
+   "hooks: the pick-up's item notice is hooked only once identify on pickup or the map's unique, set or rune items are
+   switched on", "settings: ... autoid=0"). F7, Cheats, tick "Identify items on pickup" (under Infinite identify): at
+   once "hooks: the pick-up's item notice hooked at 0x471E69 (the call; the routine at 0x535F60 is not hooked)" and
+   "hooks: the pick-up's item notice is hooked now that identify on pickup is on (it stays until the game is closed)".
+   Kill until magic, rare, set and unique items drop (on the ground they show their bases' names, as in the game). Pick one up: in the inventory
    it is identified at once, its tooltip has its properties, no scroll used ("identify on pickup: item class N
    (quality Q) identified as it was picked up into the inventory", the first four). A unique or set item the
    Chronicle misses: it is in the Chronicle panel at once. A magic small charm: its bonus is on the character screen
@@ -791,10 +800,10 @@ what changed; a new feature's item goes at the end.
    "... 3 of them behind another plugin's hook", and no NOT FOUND for them. Enemies on the map, Area names at exits,
    Chests and the unique, set and rune items are not greyed and draw as without Reimagined; Pyre's own minimap icons
    (its filter.json's minimapIcon rules) show beside them, and pyre-lootfilter's log has no "Automap hook refused".
-   Show Items is kept between games (item 11) next to Controller QOL. Gem Bag: with Identify on pickup and the three map
-   item switches off, Reimagined's Gem Bag withdraws and deposits; switch one on: "hooks: the item notice is hooked now
-   that ... is on (it stays until the game is closed; ...)", the switch works, and the bag refuses from then on until
-   the game is closed (as the README says).
+   Show Items is kept between games (item 11) next to Controller QOL. Gem Bag: Reimagined's Gem Bag withdraws and
+   deposits with Identify on pickup and the three map item switches off; switch one on: "hooks: the pick-up's item
+   notice is hooked now that ... is on (it stays until the game is closed)", the switch works, and the bag still
+   withdraws and deposits (from 2026-12-04, item 51; before it, it refused until the game was closed).
 47. Auto potions (log at start: "sites: server: the client's use-item request (0x26) 0x4F40C0 hits=1", "... inventory:
    the item in a belt slot 0x388390 hits=1", "... client: a sound played 0x1A0780 hits=1", "... Items row calc evaluator
    0x3B4880 hits=1", "sites: auto potions the data tables 0x2A9A580, a bank's calc code at +0x228, the game's frame at
@@ -895,3 +904,44 @@ what changed; a new feature's item goes at the end.
    greyed, "a curse lands for a server frame, then ends (the curse routine is not hooked)" under it; a curse cast on you
    (Amplify Damage, Decrepify) shows for an instant at most and goes ("cannot be cursed: the curse on you ended (state
    N: ...)").
+51. Other plugins' hooks on the cube's routines, the item notice and the Automap key's UI var getter (log at start:
+   item 30's and item 34's lines as they are now: "sites: cube: the transmute's call of the product routine 0x4F27BD"
+   hits=1, "hooks: the cube's free of an ingredient hooked at 0x527D0A (the call; the routine at 0x43EC10 is not
+   hooked)", the same for Clear Sockets' 0x5270FA and the transmute's 0x4F27BD, and no "hooks: item free hooked", "cube
+   products hooked" or "item notice hooked at 0x535F60" any more; "game: key actions: Automap bound, ..."). Alone, as
+   before: item 30 (three El Runes, an item with runes in its sockets and Hel with a Scroll of Town Portal, a full
+   inventory: at your feet), item 34 (a pick-up identified) and a unique, set or rune item's icon gone as it is picked
+   up (item 49). The debug console's transmute is no longer covered (nothing to test offline). With RuffnecKk's Remote
+   Stash (the customer's setup: D2RMM, its plugin beside CabbyCodes): "sites: item free (on no inventory, not on the
+   ground) its entry is another plugin's hook (a jump to d2rl-ruffneckk-remote-stash.dll+0x...): read and called
+   through it, never hooked here" when it loaded first; Infinite cube ingredients is not greyed (no "item free not
+   hooked"), the El Runes come back, and Remote Stash's own stash works as without CabbyCodes; "sites: the Automap key's
+   UI var getter is hooked (a jump to d2rl-ruffneckk-remote-stash.dll+0x...): its UI vars read past the jump, as the
+   panel gate reads them", no "sites: the Automap key does not ask a UI var where expected", "game: key actions:
+   Automap bound": the automap open at Save and Exit is open again at the next load (item 11). With yinyin's Cube
+   Output Quantity: the same "its entry is another plugin's hook" line for "cube: a recipe's products (ingredients used
+   up)" when it loaded first, and a transmute makes what that plugin makes with the ingredients back. With Reimagined's
+   Gem Bag: Identify on pickup on, the bag withdraws and deposits (item 46). A line "hooks: ... not hooked - the call at
+   0x... is no longer the game's (now ...)" names a plugin that changed one of those calls: send the log.
+52. Under D2RLoader 1.4.0 (a user's log, 2026-12-05, reproduced the same day in a test folder: "room: unlink unit",
+   both point spenders and the wake NOT FOUND, "game: ground item removal MISSING", Loot filter drops and Extra drops
+   greyed "the game's item removal not found"). With your 1.3.1, log at start: "sites: room: unlink unit (the item
+   expiry's call) 0x44180B hits=1 ... moved +0", "sites: the item expiry's room unlink is 0x38EFE0 (the game's own)",
+   the six "server: spend an attribute point" 0x52DD10, "server: spend a skill point" 0x438670, "skill: of the
+   player's class" 0x436BD0, "skill: level and prerequisites" 0x339330, "skill: requirements" 0x339C00, "skill: the
+   player's skills refreshed" 0x438970, each "hits=1 ... moved +0", "sites: points spent as the handlers spend them:
+   the items worked out again 0x470C90, the player's skill 0x33DCD0, a skill's level 0x33D1E0", "sites: 144 of 145
+   routines resolved exactly once", no NOT FOUND, "game: ground item removal bound" and "game: respec bound, point
+   spenders bound": item 5's loot filter drops and extra drops and a death's wake in the home town (item 28) as
+   before. Presets (item 8), now spent a point at a time as the game's handlers spend them: Reset, then Load a preset
+   with skills in a prerequisite chain (a Sorceress's Frozen Orb, a Paladin's Blessed Hammer) - "character: preset 'x'
+   loaded - 0 attribute and 0 skill points short", the skill tree and attributes as saved, the items whose strength or
+   dexterity the preset meets usable at once (not red), the skill tree right without leaving the game. A preset that
+   asks more than a skill takes (a hand-edited file: 25 in a skill) stops at its most, 20, and the log says how many
+   points short. Under 1.4.0: "sites: the item expiry's room unlink is 0x3E2BF7A (the loader's own: a jump to
+   D2RCore.dll+0xA1D810)", the same six sites and the points line, "sites: 143 of 145 routines resolved exactly once",
+   "game: ground item removal bound", "game: respec bound, point spenders bound": Loot filter drops and Extra drops not
+   greyed, the hidden items gone from the ground and the extra drops there; Presets not greyed, a load as above. Only
+   "wake in town (after a death)" is "NOT FOUND (research had 0x4B6160: now CC CC ..., int3: the loader runs its own
+   version of the routine)": a death's wake is the loader's own (you wake in the town of the act you died in; left to
+   the loader, approved 2026-12-05).

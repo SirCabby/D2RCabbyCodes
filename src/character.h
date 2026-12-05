@@ -1,6 +1,9 @@
 #pragma once
 
+#include <D2RLPlugin/api.h>
+
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -16,6 +19,16 @@ struct Unit;
 // the watchdog thread writes the presets file.
 namespace d2rcc::character {
 
+// The most points a skill takes, as the server's handler of the client's request reads it from the skill's row of the
+// game's bank (the loader's tables are those rows): maxlvl, 16 bits at +0x184, and 20 for a row whose maxlvl is 0 or
+// less. A load asks it of each skill of the preset, as the handler asks it before each point (game::spend_skill_points).
+constexpr uint32_t kSkillsRowSize = 0x2EC;  // a compiled Skills row (u16 id at +0x00)
+constexpr size_t kSkillsMaxLevel = 0x184;   // ... maxlvl (int16)
+constexpr int kDefaultMaxPoints = 20;
+constexpr int most_points(int maxlvl) { return maxlvl > 0 ? maxlvl : kDefaultMaxPoints; }
+
+void set_services(const D2RL::PluginContext* ctx, const D2RL::DataTableService* tables);
+bool has_tables();
 void set_config_dir(const char* utf8_dir);  // the folder of the settings file (trailing separator)
 void load();                                // plugin load: read the presets file
 void save_if_changed(bool now = false);     // watchdog thread (now: ignore a failed write's back-off)

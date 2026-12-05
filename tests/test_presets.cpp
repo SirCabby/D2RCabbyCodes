@@ -1,11 +1,22 @@
-// The presets file: format a list, read it back, and survive what a hand edit might do to it.
+// The presets file: format a list, read it back, and survive what a hand edit might do to it. And the most points a
+// skill takes (src/character.h), as the server's handler reads it: when the game's tables are at hand (D2RCC_EXCEL =
+// the loader's compiled excel folder, where its txt copies lie too), every compiled Skills row's maxlvl against
+// skills.txt.
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <sstream>
 #include <string>
+#include <vector>
 
+#include "character.h"
 #include "presets.h"
 
 using namespace d2rcc::presets;
+namespace character = d2rcc::character;
 
 static int g_failures = 0;
 #define CHECK(cond)                                                     \
@@ -16,7 +27,91 @@ static int g_failures = 0;
     }                                                                   \
   } while (0)
 
+template <typename T>
+static T at(const std::vector<uint8_t>& d, size_t offset) {
+  T v{};
+  if (offset + sizeof(T) <= d.size()) std::memcpy(&v, d.data() + offset, sizeof(T));
+  return v;
+}
+
+// The rows of a compiled table (a D2RLBIN file has one or more tables: the one with rows of this size).
+static bool rows_of(const std::string& path, uint32_t row_size, std::vector<uint8_t>* rows, uint32_t* count) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return false;
+  const std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  if (d.size() < 0x60 || std::memcmp(d.data(), "D2RLBIN", 7) != 0) return false;
+  const uint32_t tables = at<uint32_t>(d, 0x3C), size = at<uint32_t>(d, 0x40);
+  for (uint32_t t = tables; t + 0x50 <= tables + size; t += 0x50) {
+    const uint32_t n = at<uint32_t>(d, t + 12), each = at<uint32_t>(d, t + 16), where = at<uint32_t>(d, t + 36);
+    if (each != row_size || static_cast<uint64_t>(where) + static_cast<uint64_t>(n) * each > d.size()) continue;
+    rows->assign(d.begin() + where, d.begin() + where + static_cast<size_t>(n) * each);
+    *count = n;
+    return true;
+  }
+  return false;
+}
+
+// A txt table: its rows split on tabs (the header first), the trailing "\r" taken off.
+static std::vector<std::vector<std::string>> tsv(const std::string& path) {
+  std::vector<std::vector<std::string>> out;
+  std::ifstream f(path, std::ios::binary);
+  std::string line;
+  while (std::getline(f, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    std::vector<std::string> cells;
+    std::stringstream ss(line);
+    std::string cell;
+    while (std::getline(ss, cell, '\t')) cells.push_back(cell);
+    if (!line.empty() && line.back() == '\t') cells.emplace_back();
+    out.push_back(cells);
+  }
+  return out;
+}
+
+static int column(const std::vector<std::string>& header, const char* name) {
+  for (size_t i = 0; i < header.size(); ++i)
+    if (header[i] == name) return static_cast<int>(i);
+  return -1;
+}
+
+// The most points a skill takes: the row's maxlvl, 20 where it has none, as the handler has it; and over the game's
+// tables, the compiled rows' maxlvl where the handler reads it, against the txt.
+static void check_most_points() {
+  CHECK(character::most_points(20) == 20 && character::most_points(1) == 1 && character::most_points(99) == 99);
+  CHECK(character::most_points(0) == character::kDefaultMaxPoints && character::most_points(-1) == 20);
+  const char* dir = std::getenv("D2RCC_EXCEL");
+  std::vector<uint8_t> skills;
+  uint32_t count = 0;
+  if (!dir || !*dir || !rows_of(std::string(dir) + "/skills.bin", character::kSkillsRowSize, &skills, &count)) {
+    std::printf("the game's tables are not at hand (D2RCC_EXCEL) - its Skills rows' maxlvl was not checked\n");
+    return;
+  }
+  const auto txt = tsv(std::string(dir) + "/skills.txt");
+  const int id_col = txt.empty() ? -1 : column(txt[0], "*Id");
+  const int max_col = txt.empty() ? -1 : column(txt[0], "maxlvl");
+  CHECK(id_col >= 0 && max_col >= 0);
+  if (id_col < 0 || max_col < 0) return;
+  int rows = 0, capped = 0, uncapped = 0;
+  for (size_t r = 1; r < txt.size(); ++r) {
+    const auto& row = txt[r];
+    if (static_cast<int>(row.size()) <= id_col || row[id_col].empty()) continue;
+    const int id = std::atoi(row[id_col].c_str());
+    CHECK(id >= 0 && static_cast<uint32_t>(id) < count);
+    if (id < 0 || static_cast<uint32_t>(id) >= count) continue;
+    const size_t base = static_cast<size_t>(id) * character::kSkillsRowSize;
+    const int txt_max = static_cast<int>(row.size()) > max_col ? std::atoi(row[max_col].c_str()) : 0;
+    CHECK(at<uint16_t>(skills, base) == id);
+    CHECK(at<int16_t>(skills, base + character::kSkillsMaxLevel) == txt_max);
+    ++rows;
+    if (txt_max > 0) ++capped;
+    else ++uncapped;
+  }
+  CHECK(rows > 0 && capped > 0);
+  std::printf("the game's Skills rows: %d, %d with a maxlvl, %d taking the handler's 20\n", rows, capped, uncapped);
+}
+
 int main() {
+  check_most_points();
   Preset a;
   a.name = "Blizzard \"cold\" \\ sorc";
   a.char_class = 1;

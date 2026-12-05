@@ -58,10 +58,14 @@
 //                                 another act is not gone through ahead of the server
 //   client's NPC menu             infinite imbues, sockets and personalizing (UI thread): as an NPC's menu opens,
 //                                 the item service of its quest is put in it whatever the quest says (npcservice.cpp)
-//   cube products / item free / socket contents free  infinite cube ingredients (cube.cpp)
-//   item notice                   identify on pickup: the pick-up's notice of the item's new place (autoid.cpp), and the
-//                                 map's items taken off it as they are picked up; hooked only once one of those switches
-//                                 is on (install_wanted: Reimagined's Gem Bag UI refuses to act while it is hooked)
+//   the transmute's call of the cube's product routine, and the routine's calls of the item free (an ingredient used
+//                                 up) and of the socket contents' free (Clear Sockets): infinite cube ingredients
+//                                 (cube.cpp). The calls are hooked, not the routines (callsite.h): other plugins hook
+//                                 those entries (RuffnecKk's Remote Stash, yinyin's Cube Output Quantity)
+//   the pick-up's item notice     identify on pickup: the pick-up routine's call of the notice of the item's new place
+//                                 (autoid.cpp), and the map's items taken off it as they are picked up; the call is
+//                                 hooked, not the notice (Reimagined's Gem Bag UI refuses to act while the notice's bytes
+//                                 are not the game's), and only once one of those switches is on (install_wanted)
 //   AI dispatcher                 passive mercenary and minions: a passive pet's AI tick marks the thread (passive.cpp)
 //   enemy test                    ... and while it is marked, no unit is an enemy (every way an AI finds a target asks
 //                                 the test; any other question gets the game's answer)
@@ -96,9 +100,8 @@ namespace d2rcc::hooks {
 
 bool install();    // after sites::derive() and game::bind(); sets each cheat's why_not
 void uninstall();  // the loader restores the code; this forgets the originals
-// The hooks that wait for a switch: the item notice goes in once identify on pickup or one of the map's item switches
-// is on (another plugin may check that routine's bytes before it acts). Any thread; the watchdog asks after every
-// setting change.
+// The hooks that wait for a switch: the pick-up's item notice goes in once identify on pickup or one of the map's item
+// switches is on. Any thread; the watchdog asks after every setting change.
 void install_wanted();
 
 void game_left();  // forget per-game state (the Levels table is read again next game)

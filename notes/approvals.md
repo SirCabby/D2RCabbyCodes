@@ -278,3 +278,44 @@ line only (the tick), the panel says so. Cannot be cursed while the curse skill'
 curse on the player with the antidote's cure (at the next server frame), as it already ends one that got on, the panel
 noting it under the switch; the Cursed monster modifier's step (approved 2026-09-28 with the other) is hooked on its
 own, where until now it went in only with the curse skill's step.
+
+Approved 2026-12-04 for infinite cube ingredients next to other plugins, and identify on pickup the same way (asked
+after a user's log, CabbyCodes 1.6.1 with RuffnecKk's Remote Stash: its hook on the item free (0x43EC10, which it
+uses only to see a player unit go; every item it passes on) took that entry while the worker was reading the image,
+so the cube switch was greyed as "item free not hooked"; yinyin's Cube Output Quantity hooks the product routine
+0x5269C0 the same way; Joshua chose "All three calls" and "Yes, move it"). The hooks move from routines' entries to
+the game's own call instructions of them, each hook the loader's InstallInlineHook over the five bytes of one `call
+rel32`: the transmute's call of the cube's product routine (in the transmute handler 0x4F2490, at 0x4F27BD), the
+product routine's call of the item free for an ingredient it used up (0x527D0A) and its Clear Sockets call of the
+socket contents' free (0x5270FA); the pick-up routine's call of the item notice (0x471E69), for identify on pickup and
+the map's unique, set and rune items, still hooked only while one of those switches is on. The hooks on the entries
+of the product routine, the item free, the socket contents' free and the item notice are gone. A call's hook runs the
+plugin's code in place of that call (a thunk pushes the call's own return address, so the code is entered as the
+callee would be and returns after the call), and that code calls the routine the game called, at its entry, so another
+plugin's hook there runs as for the game's own call: the product routine always, the item notice always, the socket
+contents' free always (after the socket contents are taken out and kept, as before), the item free for an ingredient
+not kept. What is kept, handed back and freed, and the routines that do it, are as approved 2026-09-29 and 2026-10-01;
+nothing new is written. Not covered any more: the debug console's transmute (0x412AD0, a second caller of the product
+routine), and a plugin that calls the routines from its own code.
+
+Approved 2026-12-05 for presets under D2RLoader 1.4 (asked after a user's log, CabbyCodes 1.6.1 under D2RLoader
+1.4.0-beta: Loot filter drops and Extra drops greyed as "the game's item removal not found", and "point spenders
+MISSING"; reproduced the same day with 1.4.0 in a folder beside the game, at Joshua's "would it be possible for you to
+download the new d2rloader and reproduce it?". 1.4.0 fills the routines it took with int3 and sends every call of
+them to its own, the server's handlers of the client's requests among them; the room unlink is now found by the item
+expiry's call of it, the routine approved before under 1.3.1 and the loader's own under 1.4.0, which the game's own
+calls reach: no new call). Joshua chose "Per-point routines", "Handler's checks too" and "Leave it to the loader". A
+preset's points are spent, under every loader, as the server's handlers of the client's requests spend them, and the
+game's handlers (0x4B3C70 / 0x4B3EE0) are no longer called. On the server thread inside the tick, as before. An
+attribute: the game's routine for one point (0x52DD10 (player, stat)), a point at a time until it refuses or the
+preset's number went in; once one went in, the player's items worked out again (0x470C90 (game, player, 0, 0), found
+by the reset's call of it: the routine the cube and the requirement test already call). A skill, before each point the
+handler's tests in its order, each (player, skill) and read only: the class (0x436BD0), the level and prerequisites
+(0x339330), the requirements (0x339C00), and while the player has the skill (0x33DCD0 (player, skill, -1)) its level
+without bonuses (0x33D1E0 (player, its skill, 0, 0)) under the most points the skill takes (its Skills row's maxlvl,
+read through the loader's tables, 20 for none, as the handler reads it); then the game's routine for one point
+(0x438670 (bank, player, skill)); once one went in, the skills worked out again and sent to the client (0x438970
+(player)). These are the routines both handlers call, in the same order (D2RLoader 1.4.0's own call them too, read in
+D2RCore). The plugin writes nothing itself: the routines write what the handlers' calls of them wrote. A death's wake
+under 1.4.0 is left to the loader (the town of the act the player died in); the wake hook stays for a loader that
+keeps the game's handler, and the town portals' hooks are as they were.

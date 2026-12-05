@@ -364,12 +364,20 @@ so, and what you ask for by name.
   only reads or calls it. Rejuvenation before a lethal hit and Exit before death settle a lethal hit as the game's
   damage routine ends, so they keep working when another plugin holds the kill decision. The map's
   enemies, area names, chests and items work alongside D2R Reimagined's loot filter (Pyre's) and MapSense, which
-  hook the automap's own unit draw (earlier releases greyed them out next to either). Reimagined's Gem Bag refuses to
-  act while anything is hooked on the game's item notice: CabbyCodes hooks it only once Identify on pickup or a map
-  item switch (uniques, sets, runes) is on, and then until the game is closed.
+  hook the automap's own unit draw (earlier releases greyed them out next to either). Where other plugins hook a
+  routine the game calls from many places, CabbyCodes hooks the game's own call of it where a cheat needs it instead:
+  Infinite cube ingredients works alongside RuffnecKk's Remote Stash (which hooks the game's item free) and yinyin's
+  Cube Output Quantity (the cube's product routine), and Reimagined's Gem Bag, which refuses to act while anything is
+  hooked on the game's item notice, works alongside Identify on pickup and the map's items; earlier releases could not
+  share those routines. Keeping the automap open between games works next to Remote Stash too, which hooks the
+  routine the Automap key reads.
 - **Overlays.** An overlay that takes the hook the panel is usually drawn from, such as RTSS (MSI Afterburner's
   on-screen display), no longer hides the panel: it is then drawn from the game's own present routine, with the
   overlay's display on top. Earlier releases showed no panel with RTSS running.
+- **D2RLoader 1.4 (beta)** runs its own versions of more of the game's routines in place of the game's. CabbyCodes
+  finds what it needs there another way: Loot filter drops and Extra drops (greyed in 1.6.1 as "the game's item
+  removal not found") and presets work under it as under 1.3.1. The one difference is the home town's wake after a
+  death: you wake in the town of the act you died in.
 - **ReShade** works alongside: install it with its own installer for D2R.exe (it puts a dxgi.dll in the game folder,
   beside D2RLoader.exe) and start the game through D2RLoader as usual. The game loads ReShade as it does without the
   plugin, and the panel and the health bars are drawn on top of ReShade's effects (with ReShade older than 6.6 they
@@ -539,7 +547,8 @@ so, and what you ask for by name.
   you in it, with your portal to where you died still standing there if you had one open; your body lies where
   you died. A town can be home only when the character has its waypoint: the game's own record of the acts a
   character has reached. For a town it has not, and in the act whose town is home, portals and wakes are as they
-  always are. One thing to know: a portal read in Tal Rasha's Chamber once Duriel is dead leads to Lut Gholein
+  always are. Under D2RLoader 1.4, which runs its own version of the game's wake, you wake in the town of the act
+  you died in. One thing to know: a portal read in Tal Rasha's Chamber once Duriel is dead leads to Lut Gholein
   whatever is chosen, because the game puts that portal at a spot of its own. Portals a quest opens, the portals to
   the Moo Moo Farm and the Uber levels, the travel the act's people offer, and the town a game starts in are
   untouched.
@@ -630,7 +639,7 @@ The plugin hooks a handful of the game's own routines through the loader:
 | the server's handler of a dead player's request to wake | home town: the game wakes you in the town of the act you died in, as always, and you are taken on to the home town with the same move |
 | the client's test whether it goes through a town portal ahead of the server (it only reads) | home town: for a portal whose other end stands in another act the answer is no, so the client asks the server and waits, as it does for every portal used outside a town |
 | the client's NPC menu, as it opens | infinite imbues, sockets and personalizing: the game's own routine that puts the service in the NPC's menu is called, whatever the quest says |
-| the cube's product routine, the free of an item, and the free of what is in an item's sockets | infinite cube ingredients: inside a transmute, the two frees the product routine makes of what it used up are not made; when it is through, each item goes to your inventory the way the game hands you a quest reward (else at your feet, as the game drops one) |
+| the transmute's call of the cube's product routine, and that routine's calls of the free of an item and of the free of what is in an item's sockets (the calls, not the routines, which other plugins hook) | infinite cube ingredients: inside a transmute, the two frees the product routine makes of what it used up are not made; when it is through, each item goes to your inventory the way the game hands you a quest reward (else at your feet, as the game drops one) |
 | a monster's AI tick, the test whether a unit is another's enemy (which every way an AI looks for a target asks), and the getter of a target kept on a monster | passive mercenary and minions: while a passive pet's AI runs, no unit is its enemy and no target is kept for it, so it finds nothing to fight; any other question gets the game's answer |
 | the timer of the "killself" monster modifier (the end of a revive's time; a Decoy's and a "Reanimate As" monster's too) | permanent revives: for one of your revives the timer is not run, so nothing ends it; the game's own pet lookup says which of your pets it is, and every other monster's timer is the game's |
 | "can this unit use this item?" (asked on both sides, and by D2RCore: before an item is put on, for what a worn item or a charm gives, for a tooltip's requirement lines and the red background) | ignore item requirements: for you, or your mercenary, level, Strength and Dexterity count as met; the game's own tests after them still decide (an unidentified item, an empty tome, the Colossal Jewel rule, the class); when a switch changes, the game works your gear out again with its own routine |
@@ -650,9 +659,9 @@ cured. A curse that is on you all the same is ended from the tick with the antid
 is. The home town reads each act's town and its waypoint from the game's ActInfo and Levels tables, and asks the
 game's own waypoint test which of them the character has.
 
-Respec and presets call the game's own routines rather than hooking anything: the Token of Absolution's reset, and
-the server's handlers for the "spend a point" requests the client sends when you click a + button, so every check
-the game makes applies. Which items are scrolls, tomes and potions comes from the game's Items table. Cannot be
+Respec and presets call the game's own routines rather than hooking anything: the Token of Absolution's reset, and,
+a point at a time, the routines the server calls for a "spend a point" request (what the client sends when you click
+a + button), with every test it makes before each point, so a preset is spent the way the skill tree would spend it. Which items are scrolls, tomes and potions comes from the game's Items table. Cannot be
 poisoned ends a poison already on you with the antidote potion's own cure: the routines its use effect calls.
 
 The loot filter test is the game's own (the same one its ground labels use), asked about each kind of item before

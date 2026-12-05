@@ -18,8 +18,7 @@ struct Mark {
 thread_local Mark t_mark;
 
 const char* g_why = "the cube's routines are not read yet";
-uintptr_t g_ingredient_free = 0;  // where the product routine's free of an ingredient returns to
-uintptr_t g_sockets_free = 0;     // ... and its free of Clear Sockets' socket contents
+bool g_sockets_known = false;  // Clear Sockets' call of the socket contents' free, and the way to take them out
 volatile LONG g_sockets_hooked = 0;
 volatile LONG g_transmutes = 0;
 volatile LONG g_kept[kKinds] = {};
@@ -34,34 +33,37 @@ volatile LONG g_full_warned = 0;
 
 const char* bind() {
   const sites::CubeFacts& f = sites::cube_facts();
-  g_ingredient_free = f.known ? f.ingredient_free : 0;
-  g_sockets_free = f.known && game::has_socket_takeout() ? f.sockets_free : 0;
+  g_sockets_known = f.known && f.sockets_call && game::has_socket_takeout();
   g_why = !f.known                     ? "the cube's routines not found"
           : !game::has_item_handover() ? "the game's item handover not found"
                                        : nullptr;
-  if (g_why)
+  if (g_why) {
     logf("cube: %s - a recipe uses up its ingredients as the game has it", g_why);
-  else
-    logf("cube: bound (an ingredient's free returns to 0x%llX; Clear Sockets' socket contents %s)",
-         static_cast<unsigned long long>(g_ingredient_free - sites::exe_base()),
-         g_sockets_free ? "kept too" : "destroyed as the game has it (not found)");
+  } else {
+    const uintptr_t base = sites::exe_base();
+    logf("cube: bound (the transmute's call of the product routine at 0x%llX, its call of the item free for an "
+         "ingredient at 0x%llX; Clear Sockets' socket contents %s)",
+         static_cast<unsigned long long>(f.products_call - base),
+         static_cast<unsigned long long>(f.ingredient_call - base),
+         g_sockets_known ? "kept too" : "destroyed as the game has it (not found)");
+  }
   return g_why;
 }
 
-void hooked(bool sockets) { InterlockedExchange(&g_sockets_hooked, sockets && g_sockets_free ? 1 : 0); }
+void hooked(bool sockets) { InterlockedExchange(&g_sockets_hooked, sockets && g_sockets_known ? 1 : 0); }
 bool sockets_kept() { return g_sockets_hooked != 0; }
 
-void products(ProductsFn original, FreeFn free_item, void* game, Unit* player, void* recipe, void* inputs) {
-  if (!original) return;
+void products(ProductsFn routine, FreeFn free_item, void* game, Unit* player, void* recipe, void* inputs) {
+  if (!routine) return;
   const bool mark = free_item && !g_why && !t_mark.on && game && cheats::enabled(cheats::kInfiniteCubeIngredients) &&
                     !cheats::why_not(cheats::kInfiniteCubeIngredients) && game::is_local_player(player);
   if (!mark) {
-    original(game, player, recipe, inputs);
+    routine(game, player, recipe, inputs);
     return;
   }
   t_mark.kept.clear();
   t_mark.on = true;
-  original(game, player, recipe, inputs);
+  routine(game, player, recipe, inputs);
   t_mark.on = false;
   Unit* order[kMaxKept] = {};
   Kind kinds[kMaxKept] = {};
@@ -98,16 +100,16 @@ void products(ProductsFn original, FreeFn free_item, void* game, Unit* player, v
   cheats::note("Cube: %d item%s back%s", n - lost, n - lost == 1 ? "" : "s", at_feet ? " (some at your feet)" : "");
 }
 
-bool keep_ingredient(Unit* item, uintptr_t from) {
-  if (!t_mark.on || !item || from != g_ingredient_free || game::unit_type(item) != game::kItem) return false;
+bool keep_ingredient(Unit* item) {
+  if (!t_mark.on || !item || game::unit_type(item) != game::kItem) return false;
   if (t_mark.kept.add(item, kIngredient)) return true;
   if (t_mark.kept.full() && log_once(&g_full_warned, LogLevel::kWarning))
     log_warn("cube: a transmute used up more than %d items - the rest are used up as the game has it", kMaxKept);
   return false;
 }
 
-void keep_socketed(void* game, Unit* item, uintptr_t from, FreeFn free_item) {
-  if (!t_mark.on || !g_sockets_hooked || !item || from != g_sockets_free) return;
+void keep_socketed(void* game, Unit* item, FreeFn free_item) {
+  if (!t_mark.on || !g_sockets_hooked || !item) return;
   const int room = kMaxKept - t_mark.kept.size();
   if (room <= 0) return;  // the game's own free takes them, as it would have
   Unit* taken[kMaxKept] = {};
